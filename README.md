@@ -7,7 +7,9 @@ Owner DM ⇄ Codename node ⇄ Iroh worker ⇄ Private Site ⇄ Dot
              pinned ID       journal       MCP Events
 ```
 
-The public container runs the outbound-only worker on Linux AMD64 and ARM64. It opens no server ports. The [gateway](gateway/README.md) runs separately on a private ChatGPT Site. The Site sends an opaque event ID to wake Dot. Only the authorized subscriber can fetch that message before its deadline. Groups and guests stay outside the gateway.
+The public container runs the outbound-only worker on Linux AMD64 and ARM64. It opens no server ports. The [gateway](gateway/README.md) runs separately on a private ChatGPT Site. The Site sends an opaque event ID to wake Dot. Only the authorized subscriber can fetch that message before its deadline. Guest DMs stay outside the gateway.
+
+For [optional group conversations](gateway/README.md#group-conversations), set up the independent group subscription and set `CODENAME_GROUP_REPLIES` to `"1"` in Compose. Once the admin allows a group and adds the bot, any member can select it in the mention picker or reply to it. The same personal Dot answers publicly in that group.
 
 ## Install
 
@@ -47,7 +49,9 @@ yeet status codename-inbox
 - A connection outage triggers backoff. A fatal protocol, identity or access error leaves `state/halted` to prevent endless retries. Stop the service, correct the cause, then remove only that marker and restart. Preserve the journal. For a different identity use a fresh installation.
 - For rollback, restore the previous compatible image reference and redeploy the same Compose service. Never run two consumers against a bot. See [worker behavior](worker/README.md) for retry, privacy and media limits.
 
-## Automatic updates on MiniLab
+## Optional Yeet rollback timer
+
+Use `yeet docker update codename-inbox` with the supplied Compose file for manual updates or a nightly updater. Install the following timer only if you want it to manage the image instead.
 
 The [Yeet timer](deploy/yeet-update) runs locally every five minutes. Its host user has Docker and Yeet administrator access. Install only reviewed code. The timer uses an isolated network namespace and local sockets. The worker has access to neither socket. Worker releases cannot replace the host script.
 

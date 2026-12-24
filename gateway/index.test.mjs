@@ -27,6 +27,49 @@ function setup(t) {
   return {env,worker,owner,post,sync,rpc,call};
 }
 
+test('an addressed group message requires a live group grant and cannot enter the owner flow', async t=>{
+  const {rpc,worker,post,sync,call,env} = setup(t);
+  const deliveries = [];
+  t.mock.method(globalThis,'fetch',async (_,opts)=>{
+    const body = JSON.parse(opts.body);
+    if (body.challenge) return Response.json({challenge:body.challenge});
+    deliveries.push(body);
+    return new Response(null,{status:204});
+  });
+  const params = {name:'codename.group_message',arguments:{},delivery:{mode:'webhook',
+    url:'https://connectors.api.openai.com/webhook/mcp-events/'+randomUUID(),
+    secret:'whsec_'+randomBytes(32).toString('base64')}};
+  const group = {kind:'mention',chatId:'opaque-room',senderId:'opaque-member'};
+  const event = {id:randomUUID(),text:'group question',expiresAt:Date.now()+220000,group};
+  const body = {event,groupReplies:true};
+  const skipped = {command:{kind:'skip',id:event.id,group:true}};
+  assert.deepEqual(await sync(body),skipped);
+  assert.equal((await post('/bridge/sync',{event},worker)).status,400);
+  assert.ok((await rpc('events/subscribe',params)).result.id);
+  const poll = async ()=> (await post('/bridge/sync',body,{...worker,'x-codename-activity':'1'})).json();
+  assert.deepEqual(await poll(),{command:null});
+  assert.equal(deliveries.length,1);
+  assert.deepEqual(deliveries[0].data,{messageId:event.id});
+  const args = {messageId:event.id}, reply = {...args,text:'group answer'};
+  assert.equal((await call('codename_read',args)).status,'unavailable');
+  assert.equal((await call('codename_reply',reply)).status,'unavailable');
+  assert.deepEqual(await call('codename_group_read',args),{...args,...group,text:event.text,expiresAt:event.expiresAt});
+  for (const text of ['\u0085','\ud800']) {
+    assert.equal((await call('codename_group_reply',{...args,text})).code,-32602);
+  }
+  assert.equal((await call('codename_group_reply',reply)).status,'queued');
+  assert.deepEqual(await poll(),{command:{kind:'reply',group:true,id:event.id,text:reply.text}});
+  const saved = env.DB.prepare("SELECT * FROM bridge_queue WHERE id=?").bind(event.id).first();
+  for (const value of [group.chatId,group.senderId,event.text,reply.text]) assert.ok(!JSON.stringify(saved).includes(value));
+  const dm = {id:randomUUID(),text:'owner',expiresAt:event.expiresAt};
+  await sync({event:dm});
+  assert.equal((await call('codename_group_read',{messageId:dm.id})).status,'unavailable');
+  assert.equal((await call('codename_group_reply',{...reply,messageId:dm.id})).status,'unavailable');
+  await rpc('events/unsubscribe',params);
+  assert.equal((await call('codename_group_read',args)).status,'unavailable');
+  assert.deepEqual(await poll(),skipped);
+});
+
 test('captionless photos require exact, live, owner-scoped reads and vanish after acknowledgement', async t=>{
   const {env,owner,worker,post,sync,rpc} = setup(t);
   const id = randomUUID(), expiresAt = Date.now()+220000;

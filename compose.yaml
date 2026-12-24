@@ -4,6 +4,7 @@ services:
     restart: unless-stopped
     environment:
       CODENAME_OWNER_PHOTOS: "1"
+      CODENAME_GROUP_REPLIES: "0"
     init: true
     stop_grace_period: 20s
     read_only: true
