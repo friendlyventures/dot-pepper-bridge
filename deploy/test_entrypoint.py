@@ -1,0 +1,45 @@
+"""Run on stdin inside the finished worker image with networking disabled."""
+import contextlib
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+import start
+import worker
+
+with TemporaryDirectory() as home:
+    start.private = Path(home) / "private"
+    start.state = Path(home) / "state"
+    start.halted = start.state / "halted"
+    start.private.mkdir(mode=0o700)
+    start.state.mkdir(mode=0o700)
+    origin = "https://example.invalid"
+    node, bot = "a" * 64, "b" * 64
+    for key, value in {"identity": node + "\n" + bot, "origin": origin, "site": "fake-site",
+                       "bot": "fake-bot", "worker": "fake-worker"}.items():
+        file = start.private / key
+        file.write_text(value)
+        file.chmod(0o600)
+    sys.argv = ["start", "check"]
+    start.main()
+    token = start.private / "site"
+    token.chmod(0o644)
+    try:
+        start.main()
+    except SystemExit as err:
+        assert err.code and "fake-site" not in str(err)
+    else:
+        raise AssertionError("accepted a world-readable credential")
+    assert not list(start.state.iterdir())
+    token.chmod(0o600)
+    sys.argv = ["start"]
+    with contextlib.closing(worker.Journal(start.state, f"{node}/{bot}/{origin}")):
+        assert start.healthy()
+        try:
+            start.main()
+        except SystemExit as err:
+            assert "busy" in str(err)
+        else:
+            raise AssertionError("second worker accepted")
+        assert not start.halted.exists()
+    assert not start.healthy()

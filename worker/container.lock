@@ -1,0 +1,7 @@
+# Linux CPython 3.13 wheels, arm64 and amd64. Install together with requirements.txt.
+iroh==2.0.0 \
+    --hash=sha256:42489fbe94793e2b68cc941338a87504a682435ab0602882503e340fcf3aeb20 \
+    --hash=sha256:b7478b1583ea3f8d594a7ab3f9bc78d067f614ad6649ed2d2a14d793f3b72cf2
+Pillow==13.0.0 \
+    --hash=sha256:19b66ca0a4d25cc0200b381ce824c7ea090db61427315e73cfb05dbf1b35c369 \
+    --hash=sha256:5f56499c1a74d2b862beb0c33b8016f99d095858455df9d21583bbbc1c15b582

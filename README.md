@@ -1,0 +1,62 @@
+# Dot ↔ Codename
+
+Connect a Codename bot to its hosting owner's Dot. Send a message or photo to the bot and receive a threaded reply. Dot can also send a separate alert when the owner grants permission.
+
+```text
+Owner DM ⇄ Codename node ⇄ Iroh worker ⇄ Private Site ⇄ Dot
+             pinned ID       journal       MCP Events
+```
+
+The public container runs the outbound-only worker on Linux AMD64 and ARM64. It opens no server ports. The [gateway](gateway/README.md) runs separately on a private ChatGPT Site. The Site sends an opaque event ID to wake Dot. Only the authorized subscriber can fetch that message before its deadline. Groups and guests stay outside the gateway.
+
+## Install
+
+1. Set up the [private gateway and subscription](gateway/README.md). Use a dedicated bot with direct messages enabled, groups disabled and owner alerts only if needed. Use one worker per bot.
+2. Download [compose.yaml](compose.yaml). This configuration enables owner photos and requires a compatible gateway and Codename node 0.53.0 or newer. Set `CODENAME_OWNER_PHOTOS` to `"0"` for text input only. Use a current node for delivery and typing indicators.
+3. Provision the following paths on encrypted storage, relative to the Compose project directory. On Yeet these belong in the service's data directory. Use UID and GID 20001, mode 0700 for directories and 0600 for files. Keep all values out of Git, command arguments, logs and the image.
+
+| Path | Contents |
+| --- | --- |
+| `private/identity` | Pinned node ID on line one and bot ID on line two, each 64 lowercase hex digits |
+| `private/origin` | Private Site HTTPS origin, without a path |
+| `private/bot` | Dedicated Codename bot token |
+| `private/site` | Private Site service credential |
+| `private/worker` | Independent credential matching the Site's `BRIDGE_WORKER_TOKEN` |
+| `state/` | Writable journal directory, empty on first install |
+
+4. Start the service. With Docker Compose, validate the mounts and configuration first.
+
+```sh
+docker compose pull
+docker compose run --rm --no-deps worker check
+docker compose up -d
+docker compose ps
+```
+
+On Yeet, use the same service name across upgrades. The example assumes the protected data directories above already exist.
+
+```sh
+yeet run codename-inbox compose.yaml --net=svc --snapshots=off
+yeet status codename-inbox
+```
+
+## Operations
+
+- Pull `ghcr.io/friendlyventures/dot-codename-bridge:1.0.0` or pin its manifest digest. Keep `private/` and the entire `state/` directory on upgrades and rollbacks. Stop an old instance before moving hosts. A filesystem lock only protects one journal.
+- Docker health checks local liveness. Verify a fresh heartbeat, active subscription and expected photo capabilities using `codename_status`. Confirm delivery with one private owner DM. Subscription renewal runs through the subscriber and Site independently of the worker.
+- A connection outage triggers backoff. A fatal protocol, identity or access error leaves `state/halted` to prevent endless retries. Stop the service, correct the cause, then remove only that marker and restart. Preserve the journal. For a different identity use a fresh installation.
+- For rollback, restore the previous compatible image reference and redeploy the same Compose service. Never run two consumers against a bot. See [worker behavior](worker/README.md) for retry, privacy and media limits.
+
+## Development and releases
+
+Use Node.js 24+ with SQLite and Docker BuildKit.
+
+```sh
+node --test gateway/*.test.mjs
+docker build -t bridge:check .
+docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777,noexec,nosuid,nodev,size=16m --entrypoint python bridge:check -B - < deploy/test_entrypoint.py
+```
+
+The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Codename acceptance test](https://github.com/friendlyventures/codename/tree/main/examples/dot-bridge) against this checkout.
+
+Update the version in Compose before tagging a release as `vX.Y.Z`. GitHub Actions tests the gateway and image, then publishes `X.Y.Z` and `latest` to GHCR on version tags. A worker release leaves the private Site unchanged.

@@ -1,0 +1,9 @@
+**
+!Dockerfile
+!worker/
+!worker/container.lock
+!worker/requirements.txt
+!worker/worker.py
+!worker/test_worker.py
+!deploy/
+!deploy/start.py
