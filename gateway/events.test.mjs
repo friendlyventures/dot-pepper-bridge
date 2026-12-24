@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { database } from './testdb.mjs';
-import { events, subscribe, unsubscribe, deliver, subscriptionStatus } from './events.mjs';
+import { events, subscribe, unsubscribe, deliver, subscriptionStatus, groupActive } from './events.mjs';
 
 const key = () => randomBytes(32).toString('base64');
 const secret = () => 'whsec_' + key();
@@ -32,9 +32,9 @@ function fixture(t) {
     stop: (principal = owner) => unsubscribe(db, principal, {
       ...params, delivery: { mode: 'webhook', url },
     }, env),
-    message() {
+    message(group = false) {
       const id = randomUUID(), created = clock, expires = clock + 290_000;
-      return { id, created, send: () => deliver(db, id, created, expires, env) };
+      return { id, created, send: () => deliver(db, id, created, expires, env, group) };
     },
   };
   t.mock.method(globalThis, 'fetch', async (destination, options) => {
@@ -63,7 +63,7 @@ function verify(request, sub, ...keys) {
 
 test('verified subscription survives restart and only posts one signed opaque event under contention', async t => {
   const f = fixture(t);
-  assert.deepEqual(events.map(e => e.name), [f.params.name]);
+  assert.deepEqual(events.map(e => e.name), [f.params.name, 'codename.group_message']);
   const sub = await f.subscribe();
   const [challenge] = f.requests;
   assert.equal(challenge.payload.type, 'verification');
@@ -88,6 +88,57 @@ test('verified subscription survives restart and only posts one signed opaque ev
     eventId: 'evt_' + m.id, name: 'codename.owner_dm', timestamp: new Date(m.created).toISOString(),
     data: { messageId: m.id }, cursor: null,
   });
+});
+
+test('group events require a separate signed grant and renew without changing DM delivery', async t => {
+  const f = fixture(t);
+  const dm = await f.subscribe();
+  const dmStatus = await subscriptionStatus(f.db, f.env);
+  const prior = f.message(true);
+  assert.equal(await prior.send(), false);
+  const group = { ...f.params, name: 'codename.group_message', ttlMs: 5000,
+    delivery: { ...f.params.delivery, secret: secret() } };
+  const grant = () => subscribe(f.db, owner, group, f.env);
+  f.advance(1);
+  const sub = await grant();
+  assert.notEqual(sub.id, dm.id);
+  verify(f.requests[1], sub, group.delivery.secret);
+  assert.equal(await groupActive(f.db, prior.created, Date.now()), false);
+  assert.equal(await prior.send(), false);
+  const m = f.message(true);
+  f.advance(3000);
+  f.restart();
+  assert.equal((await grant()).id, sub.id);
+  f.advance(3000);
+  assert.equal(await groupActive(f.db, m.created, Date.now()), true);
+  f.handler = () => new Response(null, { status: 202 });
+  await Promise.all([m.send(), m.send()]);
+  assert.equal(f.requests.length, 3);
+  verify(f.requests[2], sub, group.delivery.secret);
+  assert.deepEqual(f.requests[2].payload, {
+    eventId: 'evt_' + m.id, name: group.name, timestamp: new Date(m.created).toISOString(),
+    data: { messageId: m.id }, cursor: null,
+  });
+  const queued = f.message(true);
+  await unsubscribe(f.db, owner, group, f.env);
+  assert.deepEqual(await subscriptionStatus(f.db, f.env, true), { active: false });
+  assert.equal(await groupActive(f.db, queued.created, Date.now()), false);
+  assert.equal(await queued.send(), false);
+  assert.deepEqual(await subscriptionStatus(f.db, f.env), dmStatus);
+  assert.equal(await f.message().send(), true);
+  verify(f.requests[3], dm, f.params.delivery.secret);
+  assert.equal(f.requests[3].payload.name, f.params.name);
+  f.advance(1);
+  f.handler = challengeEcho;
+  await grant();
+  assert.equal(await queued.send(), false);
+  await f.stop();
+  assert.equal((await subscriptionStatus(f.db, f.env, true)).active, true);
+  const expires = f.message(true);
+  f.advance(group.ttlMs);
+  assert.equal(await groupActive(f.db, expires.created, Date.now()), false);
+  assert.equal(await expires.send(), false);
+  assert.equal(f.requests.length, 5);
 });
 
 test('client renewal across restart keeps one delivery stream beyond the initial deadline', async t => {
@@ -137,6 +188,7 @@ test('invalid callbacks, keys, principals, IDs and filters fail closed before fe
     await assert.rejects(f.subscribe(), { code: -32602 });
   }
   f.params.delivery.secret = secret();
+  await assert.rejects(subscribe(f.db, owner, { ...f.params, name: 'codename.other' }, f.env), { code: -32602 });
   await assert.rejects(subscribe(f.db, '', f.params, f.env), { code: -32001 });
   await assert.rejects(deliver(f.db, randomUUID() + ' text', Date.now(), Date.now() + 5000, f.env), { code: -32602 });
   await assert.rejects(subscribe(f.db, owner, f.params, {}), { code: -32603 });
