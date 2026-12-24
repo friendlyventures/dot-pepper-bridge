@@ -263,7 +263,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
                 if code == "forbidden" and "event" in body:
                     return dict(REPLY, id=key, group=True)
             conn = Connection(READY, dict(GROUP, eventId=key), dict(type="error", code=code))
-            await self.run_session(conn, sync)
+            await self.run_session(conn, sync, worker.Reauthenticate if code == "unauthorized" else ConnectionError)
             seen = []
             await self.run_session(Connection(READY), seen.append)
             self.assertEqual(seen[0]["done"], dict(kind="expire", id=key))

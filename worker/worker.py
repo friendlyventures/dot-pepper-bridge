@@ -48,6 +48,10 @@ class Unauthorized(Stop):
     """Bad credentials at sign-in or an invalidated session after sign-in."""
 
 
+class Reauthenticate(Exception):
+    """An established session was invalidated. Retry with fresh authentication."""
+
+
 class InvalidPhoto(Exception):
     """Fail one queue item without stopping the bridge."""
 
@@ -709,7 +713,7 @@ async def session(conn, peer, bot, token, gateway, journal, readiness=None):
             # Editing access invalidates the session and old events without
             # rotating the token. Reconnect. A fresh auth rejection still stops.
             journal.expire(revoked=True)
-            raise ConnectionError from None
+            raise Reauthenticate from None
     finally:
         if readiness is not None:
             readiness.disconnect()
@@ -759,6 +763,11 @@ async def main(readiness=None):
                     conn.close(0, b"")
                     if time.monotonic() - start > 60:
                         delay = 1
+            except Reauthenticate:
+                # A policy edit after a successful sign-in must not inherit
+                # an earlier busy lease's potentially minute-long backoff.
+                delay = 1
+                await asyncio.sleep(random.uniform(0.25, 0.75))
             except (iroh.IrohError, ConnectionError, TimeoutError):
                 await asyncio.sleep(random.uniform(delay / 2, delay))
                 delay = min(60, delay * 2)
