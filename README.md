@@ -42,10 +42,26 @@ yeet status codename-inbox
 
 ## Operations
 
-- Pull `ghcr.io/friendlyventures/dot-codename-bridge:1.0.0` or pin its manifest digest. Keep `private/` and the entire `state/` directory on upgrades and rollbacks. Stop an old instance before moving hosts. A filesystem lock only protects one journal.
-- Docker health checks local liveness. Verify a fresh heartbeat, active subscription and expected photo capabilities using `codename_status`. Confirm delivery with one private owner DM. Subscription renewal runs through the subscriber and Site independently of the worker.
+- Compose follows `ghcr.io/friendlyventures/dot-codename-bridge:latest`. Keep `private/` and the entire `state/` directory on upgrades and rollbacks. Stop an old instance before moving hosts. A filesystem lock only protects one journal.
+- Docker health requires a fresh authenticated gateway sync in the current node session. Verify the subscription and photo capabilities separately using `codename_status`. Confirm delivery with one private owner DM. Subscription renewal runs through the subscriber and Site independently of the worker.
 - A connection outage triggers backoff. A fatal protocol, identity or access error leaves `state/halted` to prevent endless retries. Stop the service, correct the cause, then remove only that marker and restart. Preserve the journal. For a different identity use a fresh installation.
 - For rollback, restore the previous compatible image reference and redeploy the same Compose service. Never run two consumers against a bot. See [worker behavior](worker/README.md) for retry, privacy and media limits.
+
+## Automatic updates on MiniLab
+
+The [Yeet timer](deploy/yeet-update) runs locally every five minutes. Its host user has Docker and Yeet administrator access. Install only reviewed code. The timer uses an isolated network namespace and local sockets. The worker has access to neither socket. Worker releases cannot replace the host script.
+
+Use the single-worker Compose file on the default MiniLab service root. Bootstrap with a verified release digest from the publishing workflow, then install the timer. Replace `DIGEST` with the complete `sha256:…` manifest digest.
+
+```sh
+sed 's/bridge:latest$/bridge:latest@DIGEST/' compose.yaml > bootstrap.yaml
+yeet run codename-inbox bootstrap.yaml --net=svc --snapshots=off
+yeet run codename-inbox-update ./deploy/yeet-update --cron='*/5 * * * *' --run-as=yeet --sandbox=off --net=iso --snapshots=off
+```
+
+Each run pulls the public tag and compares immutable image IDs. Only a newer stable version can replace a healthy worker. The timer saves the previous image locally and submits the existing Compose file to Yeet with only the digest changed. A pinned `latest@sha256:…` in the live service prevents tag changes during deployment or an unrelated restart.
+
+The worker gets up to 165 seconds to reconnect and stay healthy for 15 seconds. Failure restores the previous image and records the failed digest in the timer's `rollout.json`. An interrupted rollout is rolled back on the next run. Recovery never rewinds the message journal or clears an authorization halt. If recovery itself fails, inspect the service and its credentials before clearing any halt. Use `yeet logs codename-inbox-update` for the rollout history and `yeet disable codename-inbox-update` before manual maintenance. Resume with `yeet enable codename-inbox-update`.
 
 ## Development and releases
 
@@ -59,4 +75,4 @@ docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777,noexec,nosu
 
 The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Codename acceptance test](https://github.com/friendlyventures/codename/tree/main/examples/dot-bridge) against this checkout.
 
-Update the version in Compose before tagging a release as `vX.Y.Z`. GitHub Actions tests the gateway and image, then publishes `X.Y.Z` and `latest` to GHCR on version tags. A worker release leaves the private Site unchanged.
+Tag a release as `vX.Y.Z`. GitHub Actions tests the gateway and image, then publishes `X.Y.Z` and `latest` to GHCR for the newest stable tag. A worker release leaves the private Site unchanged.

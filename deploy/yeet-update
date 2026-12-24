@@ -1,0 +1,143 @@
+#!/run/current-system/sw/bin/python3 -I
+"""MiniLab host timer. Runs outside the worker. No remote code or Compose downloads."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+SERVICE = "codename-inbox"
+IMAGE = "ghcr.io/friendlyventures/dot-codename-bridge:latest"
+CONTAINER = f"catch-{SERVICE}-worker-1"
+BIN = Path("/flash/yeet/services") / SERVICE / "bin"
+ENV = {"PATH": "/run/current-system/sw/bin", "HOME": str(Path.cwd())}
+STATE = Path("rollout.json")
+DIGEST = r"sha256:[0-9a-f]{64}"
+
+
+def run(*args):
+    return subprocess.run(args, env=ENV, check=True, timeout=180,
+                          text=True, stdout=subprocess.PIPE).stdout.strip()
+
+
+def inspect():
+    # Only request deployment metadata. Do not log environment or mounted secrets.
+    fmt = ('{{.Image}} {{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} '
+           '{{index .Config.Labels "com.docker.compose.project.config_files"}}')
+    return run("docker", "inspect", "--format", fmt, CONTAINER).split(maxsplit=3)
+
+
+def version(digest):
+    labels = json.loads(run("docker", "image", "inspect", "--format",
+                            "{{json .Config.Labels}}", digest))
+    key = "org.opencontainers.image."
+    value = labels.get(key + "version", "")
+    if (labels.get(key + "source") != "https://github.com/friendlyventures/dot-codename-bridge"
+            or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value)):
+        raise RuntimeError("expected a versioned bridge release")
+    return tuple(map(int, value.split(".")))
+
+
+def save(**fields):
+    with open("rollout.tmp", "w") as out:
+        json.dump(fields, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace("rollout.tmp", STATE)
+    fd = os.open(".", os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def apply(manifest, digest):
+    path = Path("compose.yaml")
+    path.write_text(manifest)
+    run("yeet", "--host=localhost", "run", SERVICE, str(path.absolute()),
+        "--net=svc", "--snapshots=off", "--pull=false")
+    wait_healthy(digest)
+
+
+def wait_healthy(digest):
+    # Require two healthy observations separated by at least one health interval.
+    deadline = time.monotonic() + 165
+    since = None
+    while time.monotonic() < deadline:
+        current, status, health, _ = inspect()
+        if current != digest or status == "exited" or health in {"unhealthy", "none"}:
+            raise RuntimeError(f"unexpected worker: {current} {status} {health}")
+        if status == "running" and health == "healthy":
+            since = since or time.monotonic()
+            if time.monotonic() - since >= 15:
+                return
+        else:
+            since = None
+        time.sleep(3)
+    raise RuntimeError("worker readiness timed out")
+
+
+def restore(previous, candidate, manifest):
+    print(f"Restoring {previous} after unsuccessful rollout of {candidate}", flush=True)
+    try:
+        already_back = inspect()[0] == previous
+    except subprocess.CalledProcessError:
+        already_back = False
+    if already_back:
+        # A previous recovery may be waiting on connectivity or a fail-closed
+        # authorization stop. Do not keep recreating the same container.
+        wait_healthy(previous)
+    else:
+        apply(manifest, previous)
+    save(rejected=candidate)
+    print(f"Rollback healthy. Quarantined {candidate}", flush=True)
+
+
+def update():
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    if "pending" in state:
+        # A power loss or interrupted Yeet command is an unverified deployment.
+        restore(**state["pending"])
+        return
+    current, status, health, files = inspect()
+    if status != "running" or health != "healthy":
+        raise RuntimeError("current worker is not healthy, leaving it untouched")
+    path = Path(files.split(",")[0])
+    if (path.parent != BIN or not re.fullmatch(r"docker-compose\.\d+\.yml", path.name)
+            or path.is_symlink() or path.stat().st_uid != 0 or path.stat().st_mode & 0o022):
+        raise RuntimeError("untrusted service manifest")
+    original = path.read_text()
+    line = f"    image: {IMAGE}@{current}"
+    if original.splitlines().count(line) != 1 or not re.fullmatch(DIGEST, current):
+        raise RuntimeError("expected the managed latest channel with a pinned digest")
+    run("docker", "pull", "--quiet", IMAGE)
+    candidate = run("docker", "image", "inspect", "--format", "{{.Id}}", IMAGE)
+    if not re.fullmatch(DIGEST, candidate):
+        raise RuntimeError("no candidate digest")
+    if candidate == current or candidate == state.get("rejected"):
+        return
+    if version(candidate) <= version(current):
+        raise RuntimeError("refusing a downgrade or replacement of the same release")
+    # Keep the previous manifest reachable locally even after a tag change and prune.
+    run("docker", "tag", current, f"local/{SERVICE}:rollback")
+    if inspect() != [current, status, health, files]:
+        raise RuntimeError("worker changed during pull")
+    pending = dict(previous=current, candidate=candidate, manifest=original)
+    save(pending=pending)
+    print(f"Updating {current} to {candidate}", flush=True)
+    try:
+        apply(original.replace(line, f"    image: {IMAGE}@{candidate}", 1), candidate)
+    except Exception:
+        restore(**pending)
+        raise
+    save(previous=current)
+    print(f"Healthy on {candidate}", flush=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    with open("update.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        update()

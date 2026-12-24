@@ -1,6 +1,6 @@
 services:
   worker:
-    image: ghcr.io/friendlyventures/dot-codename-bridge:1.0.0
+    image: ghcr.io/friendlyventures/dot-codename-bridge:latest
     restart: unless-stopped
     environment:
       CODENAME_OWNER_PHOTOS: "1"
