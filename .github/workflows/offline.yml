@@ -1,0 +1,50 @@
+name: Export image for offline installs
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released version without v
+        required: true
+      digest:
+        description: Published multi-platform digest including sha256 prefix
+        required: true
+      platform:
+        type: choice
+        options: [amd64, arm64]
+        required: true
+permissions:
+  packages: read
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Pull by digest and export the selected architecture
+        env:
+          VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.digest }}
+          ARCH: ${{ inputs.platform }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$ARCH" == amd64 || "$ARCH" == arm64 ]]
+          image="ghcr.io/$GITHUB_REPOSITORY"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker pull --platform "linux/$ARCH" "$image@$DIGEST"
+          docker tag "$image@$DIGEST" "$image:$VERSION"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$image:$VERSION")" = "$VERSION"
+          docker inspect -f '{{.Id}}' "$image:$VERSION" | tee image-id
+          docker save "$image:$VERSION" | gzip -1 > worker.tar.gz
+          sha256sum worker.tar.gz | tee checksums
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-worker
+          retention-days: 1
+          compression-level: 0
+          path: |
+            worker.tar.gz
+            checksums
+            image-id
