@@ -17,6 +17,8 @@ from PIL import Image
 EVENT = dict(type="event", kind="dm", eventId=str(uuid4()), owner=True,
              chatId="chat", senderId="sender", messageId="message", text="Hello 🌈")
 REPLY = dict(kind="reply", id=EVENT["eventId"], text="Hi!")
+GROUP = dict(type="event", kind="mention", eventId=str(uuid4()), destinationId="ignored",
+             chatId="group", senderId="member", messageId="question", text="Hello")
 READY = dict(type="ready", botId="bot", capabilities=["reply", "ack", "notify"])
 PHOTOS = dict(READY, capabilities=READY["capabilities"] + ["photo"])
 OWNER_PHOTOS = dict(READY, capabilities=PHOTOS["capabilities"] + ["ownerPhotos"])
@@ -85,7 +87,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.clock = patch("worker.now", return_value=1000).start()
-        patch.dict(os.environ, CODENAME_OWNER_PHOTOS="0").start()
+        patch.dict(os.environ, CODENAME_OWNER_PHOTOS="0", CODENAME_GROUP_REPLIES="0").start()
         self.addCleanup(patch.stopall)
 
     async def run_session(self, conn, sync, error=ConnectionError, peer=None, photo=None, upload=None, progress=False):
@@ -175,16 +177,96 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             await self.run_session(conn, sync)
         self.assertEqual(bodies[1]["event"]["id"], EVENT["eventId"])
 
-    async def test_only_owner_dm_can_leave_worker(self):
+    async def test_only_owner_dm_can_leave_worker_by_default(self):
         frames = [dict(READY, capabilities=READY["capabilities"] + ["delivery", "typing"])]
+        frames.extend([GROUP, dict(type="acked", eventId=GROUP["eventId"])])
         for update in (dict(owner=False), dict(owner=1), dict(kind="mention"), dict(kind="reaction"), dict(destinationId="other")):
             key = str(uuid4())
             frames.extend([dict(EVENT, eventId=key, **update), dict(type="acked", eventId=key)])
         conn = Connection(*frames)
         seen = []
         await self.run_session(conn, seen.append)
-        self.assertEqual([f["type"] for f in conn.sent], ["auth"] + ["ack"] * 5)
+        self.assertEqual([f["type"] for f in conn.sent], ["auth"] + ["ack"] * 6)
         self.assertTrue(all(not b for b in seen))
+
+    async def test_group_reply_and_redelivery_are_bound_to_one_event(self):
+        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        ready = dict(READY, capabilities=READY["capabilities"] + ["delivery", "typing"])
+        seen = []
+        key = GROUP["eventId"]
+        def sync(body):
+            self.assertIs(body["groupReplies"], True)
+            if "event" in body:
+                seen.append(body["event"])
+                return dict(kind="reply", id=key, text="Welcome", group=True)
+
+        first = Connection(ready, GROUP)
+        await self.run_session(first, sync)
+        self.assertEqual(seen[0], dict(id=key, text="Hello", expiresAt=1000 + worker.WINDOW_MS,
+                                       group=dict(kind="mention", chatId="group", senderId="member")))
+        self.assertEqual(first.sent[1:], [dict(type="reply", requestId="reply." + key,
+                                                eventId=key, text="Welcome")])
+        for change in (dict(senderId="other"), dict(chatId="elsewhere"), dict(kind="reply")):
+            await self.run_session(Connection(ready, dict(GROUP, **change)), sync, worker.Stop)
+        self.clock.return_value += 1000
+        again = Connection(ready, GROUP, dict(type="replied", eventId=key, requestId="reply." + key))
+        await self.run_session(again, sync)
+        self.assertEqual(seen, [seen[0]] * 2)
+        self.assertEqual(again.sent, first.sent + [dict(type="ack", eventId=key)])
+        seen = []
+        final = Connection(ready, GROUP, dict(type="acked", eventId=key))
+        await self.run_session(final, seen.append)
+        self.assertEqual(seen[0]["done"], dict(kind="reply", id=key))
+        self.assertEqual([f["type"] for f in final.sent], ["auth", "ack"])
+
+    async def test_group_rejects_mixed_audiences_and_media(self):
+        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        for frame in (dict(EVENT, owner=False), dict(GROUP, kind="reaction"), dict(GROUP, owner=True),
+                      dict(GROUP, photo={}), dict(GROUP, senderId=""), dict(GROUP, text=" \ufeff ")):
+            seen = []
+            await self.run_session(Connection(READY, frame), seen.append)
+            self.assertFalse(any("event" in b for b in seen))
+        key = GROUP["eventId"]
+        for cmd in (dict(REPLY, id=key), dict(REPLY, group=True), dict(REPLY, id=key, group=1),
+                    dict(REPLY, id=key, group=True, photo={}), dict(kind="skip", id=key),
+                    dict(kind="notify", id="bad", group=True, text="private")):
+            conn = Connection(READY, GROUP)
+            await self.run_session(conn, lambda b: cmd if "event" in b else None, worker.Stop)
+            self.assertEqual([f["type"] for f in conn.sent], ["auth"])
+        conn = Connection(READY, EVENT)
+        await self.run_session(conn, lambda b: dict(REPLY, group=True) if "event" in b else None, worker.Stop)
+        self.assertEqual([f["type"] for f in conn.sent], ["auth"])
+
+    async def test_group_skip_releases_queue_without_exposing_owner_dm(self):
+        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        key = GROUP["eventId"]
+        seen = []
+        def sync(body):
+            seen.append(body)
+            if body.get("event", {}).get("id") == key:
+                return dict(kind="skip", group=True, id=key)
+        frame = dict(GROUP, kind="reply")
+        del frame["destinationId"]
+        conn = Connection(READY, frame, dict(type="acked", eventId=key), EVENT)
+        await self.run_session(conn, sync)
+        self.assertEqual(seen[1]["event"]["group"]["kind"], "reply")
+        self.assertEqual(seen[2]["done"], dict(kind="expire", id=key))
+        self.assertEqual(seen[-1]["event"]["id"], EVENT["eventId"])
+        self.assertNotIn("group", seen[-1]["event"])
+        self.assertEqual(conn.sent[1:], [dict(type="ack", eventId=key)])
+
+    async def test_access_change_invalidates_pending_event_and_reconnects(self):
+        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        for code in ("unauthorized", "forbidden"):
+            key = str(uuid4())
+            def sync(body):
+                if code == "forbidden" and "event" in body:
+                    return dict(REPLY, id=key, group=True)
+            conn = Connection(READY, dict(GROUP, eventId=key), dict(type="error", code=code))
+            await self.run_session(conn, sync)
+            seen = []
+            await self.run_session(Connection(READY), seen.append)
+            self.assertEqual(seen[0]["done"], dict(kind="expire", id=key))
 
     async def test_only_confirmed_active_event_reports_progress(self):
         key = EVENT["eventId"]

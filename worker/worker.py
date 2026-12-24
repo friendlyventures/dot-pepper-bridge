@@ -1,4 +1,4 @@
-"""Owner-only Codename/Dot bridge. No app secrets or message bodies in logs."""
+"""Codename/Dot bridge for owner DMs and optional addressed group messages."""
 import asyncio
 import base64
 import contextlib
@@ -42,6 +42,10 @@ class Stop(Exception):
 
 class Rejected(Stop):
     """Explicit node rejection. The stream is closed."""
+
+
+class Unauthorized(Stop):
+    """Bad credentials at sign-in or an invalidated session after sign-in."""
 
 
 class InvalidPhoto(Exception):
@@ -205,7 +209,15 @@ def photo_deadline(cmd, event, supported):
 
 
 def validate(command, event):
-    require(isinstance(command, dict) and set(command) - {"photo"} == {"kind", "id", "text"})
+    require(isinstance(command, dict))
+    if event and "group" in event and command.get("kind") != "notify":
+        require(command.get("group") is True and command.get("id") == event["id"], "Unmatched group event")
+        if command.get("kind") == "skip":
+            require(set(command) == {"group", "kind", "id"})
+            return
+        require(command.get("kind") == "reply" and set(command) == {"group", "kind", "id", "text"})
+    else:
+        require(set(command) - {"photo"} == {"kind", "id", "text"})
     kind, key, text = command["kind"], command["id"], command["text"]
     if "photo" not in command:
         require(isinstance(text, str) and text.strip() and len(text.encode()) <= 4000)
@@ -258,6 +270,8 @@ class Journal:
         key = frame["eventId"]
         photo = frame.get("photo")
         fields = [frame[k] for k in ("chatId", "senderId", "messageId", "text")]
+        if frame["kind"] != "dm":
+            fields.append(frame["kind"])
         if photo is not None:
             fields.extend((photo["sha256"], photo["size"], photo["width"], photo["height"]))
         digest = hashlib.sha256(encode(fields)).digest()
@@ -266,16 +280,22 @@ class Journal:
             prior, expires, finished = self.db.execute(
                 "SELECT digest,expires,finished FROM events WHERE id=?", (key,)).fetchone()
             require(prior == digest, "Changed event under same identity")
-            # A subsequent owner DM supersedes any withdrawn owner event.
+            # The node allows only one pending event, across all audiences.
             for (other,) in self.db.execute(
                     "SELECT id FROM events WHERE finished IS NULL AND id<>?", (key,)).fetchall():
                 self._finish("expire", other)
-        return None if finished else {"id": key, "text": frame["text"], "expiresAt": expires}
+        if finished:
+            return None
+        event = {"id": key, "text": frame["text"], "expiresAt": expires}
+        if frame["kind"] != "dm":
+            event["group"] = {k: frame[k] for k in ("kind", "chatId", "senderId")}
+        return event
 
-    def expire(self):
+    def expire(self, *, revoked=False):
         with self.db:
             for (key,) in self.db.execute(
-                    "SELECT id FROM events WHERE finished IS NULL AND expires<=?", (now(),)).fetchall():
+                    "SELECT id FROM events WHERE finished IS NULL AND (? OR expires<=?)",
+                    (revoked, now())).fetchall():
                 self._finish("expire", key)
 
     def withdraw(self, key):
@@ -284,8 +304,10 @@ class Journal:
 
     def bind(self, cmd):
         kind, key = cmd["kind"], cmd["id"]
-        # Preserve existing text digests. FF cannot appear in UTF-8.
+        # Preserve existing text digests. FE and FF cannot appear in UTF-8.
         payload = cmd["text"].encode()
+        if "group" in cmd:
+            payload += b"\xfe"
         if "photo" in cmd:
             meta = cmd["photo"]
             payload += b"\xff" + encode([meta["sha256"], meta["size"], meta["expiresAt"]])
@@ -347,6 +369,8 @@ async def frames(recv):
             frame = decode(buf[:end])
             del buf[:end + 1]
             if frame.get("type") == "error":
+                if frame.get("code") == "unauthorized":
+                    raise Unauthorized("Node rejected authorization")
                 if frame.get("code") in ("busy", "unavailable"):
                     raise ConnectionError
                 if frame.get("code") in ("invalid_frame", "forbidden"):
@@ -394,6 +418,14 @@ class Stream:
     async def heartbeat(self):
         await self.call({"type": "ping"}, "pong")
         self.ping = asyncio.get_running_loop().time() + HEARTBEAT
+
+    async def ack(self, key):
+        try:
+            await self.call({"type": "ack"}, "acked", eventId=key)
+        except Rejected:
+            # Membership or the source message may disappear before ACK.
+            # Reconnect and let the node select the next authorized event.
+            raise ConnectionError from None
 
     async def gateway_call(self, fn, *args):
         # Keep pings running during DNS, slow downloads or image decoding.
@@ -478,6 +510,20 @@ def is_owner(frame, owner_photos=False):
             and all(type(meta[side]) is int and 0 < meta[side] <= 1600 for side in ("width", "height")))
 
 
+def is_group(frame):
+    # is_owner already verified the frame type and event UUID. Never use
+    # optional standalone posting rights to determine where to send a reply.
+    return (frame.get("kind") in ("mention", "reply")
+            and not frame.keys() - {"type", "kind", "eventId", "chatId", "senderId",
+                                    "messageId", "text", "destinationId"}
+            and all(isinstance(frame.get(k), str) and frame[k].strip() and len(frame[k]) <= 256
+                    for k in ("chatId", "senderId", "messageId"))
+            # JavaScript trim also treats BOM as whitespace. Reject blank
+            # messages locally so untrusted input cannot halt gateway sync.
+            and isinstance(frame.get("text"), str) and frame["text"].replace("\ufeff", "").strip()
+            and len(frame["text"].encode()) <= 4000)
+
+
 async def execute(wire, gateway, journal, command, event, photos):
     kind, key = command["kind"], command["id"]
     # Never let a previously failed photo become a caption-only retry.
@@ -509,6 +555,10 @@ async def execute(wire, gateway, journal, command, event, photos):
                     raise InvalidPhoto
             await wire.call(data, "replied" if kind == "reply" else "notified", **ids)
     except (InvalidPhoto, Rejected) as error:
+        if "group" in command:
+            # The bot or sender can lose access while Dot is responding.
+            journal.withdraw(key)
+            raise ConnectionError from None
         if isinstance(error, Rejected) and not staged:
             raise
         journal.fail(kind, key)
@@ -522,6 +572,7 @@ async def execute(wire, gateway, journal, command, event, photos):
 
 async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
     loop = asyncio.get_running_loop()
+    groups = os.getenv("CODENAME_GROUP_REPLIES") == "1"
     poll = 0
     event = None
     input_jpeg = None
@@ -529,7 +580,8 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
         if wire.incoming is not None:
             frame, wire.incoming = wire.incoming, None
             require(event is None)
-            event = journal.event(frame) if is_owner(frame, owner_photos) else None
+            eligible = is_owner(frame, owner_photos) or (groups and is_group(frame))
+            event = journal.event(frame) if eligible else None
             delivered = typing = False
             if event and "photo" in frame:
                 try:
@@ -544,11 +596,11 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
                     journal.withdraw(event["id"])
                     input_jpeg = event = None
             if event is None:
-                await wire.call({"type": "ack"}, "acked", eventId=frame["eventId"])
+                await wire.ack(frame["eventId"])
             poll = 0
         if event and now() >= event["expiresAt"]:
             journal.expire()
-            await wire.call({"type": "ack"}, "acked", eventId=event["id"])
+            await wire.ack(event["id"])
             event, input_jpeg, poll = None, None, 0
         if loop.time() >= wire.ping:
             await wire.heartbeat()
@@ -561,6 +613,8 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
             body = {"photo": True} if photos else {}
             if owner_photos:
                 body["ownerPhotos"] = True
+            if groups:
+                body["groupReplies"] = True
             if event:
                 body["event"] = event
             if receipt:
@@ -582,7 +636,8 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
                 validate(command, event)
             activity = result.get("activity")
             if activity is not None:
-                require(event and isinstance(activity, dict) and set(activity) == {"id", "typing"}
+                require(event and "group" not in event
+                        and isinstance(activity, dict) and set(activity) == {"id", "typing"}
                         and activity["id"] == event["id"] and type(activity["typing"]) is bool)
             if readiness is not None:
                 readiness.synced()
@@ -608,6 +663,12 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
                     poll = 0
                 continue
             kind, key = command["kind"], command["id"]
+            if kind == "skip":
+                # No active group subscription. Release the queue immediately.
+                journal.withdraw(key)
+                await wire.ack(key)
+                event, poll = None, 0
+                continue
             if kind == "reply" and "photo" not in command and now() >= event["expiresAt"]:
                 continue
             try:
@@ -616,7 +677,7 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
                 poll = loop.time() + 2
                 continue
             if kind == "reply":
-                await wire.call({"type": "ack"}, "acked", eventId=key)
+                await wire.ack(key)
                 event = None
             poll = 0
             continue
@@ -642,7 +703,13 @@ async def session(conn, peer, bot, token, gateway, journal, readiness=None):
         require(isinstance(caps, list) and {"reply", "ack", "notify"}.issubset(caps),
                 "Required bot capabilities unavailable")
         require(not owner_photos or "ownerPhotos" in caps, "Incoming photos unavailable")
-        await pump(wire, gateway, journal, "photo" in caps, owner_photos, caps, readiness)
+        try:
+            await pump(wire, gateway, journal, "photo" in caps, owner_photos, caps, readiness)
+        except Unauthorized:
+            # Editing access invalidates the session and old events without
+            # rotating the token. Reconnect. A fresh auth rejection still stops.
+            journal.expire(revoked=True)
+            raise ConnectionError from None
     finally:
         if readiness is not None:
             readiness.disconnect()

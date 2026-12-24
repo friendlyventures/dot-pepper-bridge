@@ -1,6 +1,10 @@
-# Codename owner DM worker
+# Codename worker for Dot
 
-Use a dedicated local bot, its hosting account and a private gateway. In **Manage node → Bots**, allow Direct messages and, for proactive messages, Owner alerts. Select No groups. Add the bot to the owner's contacts and do not distribute it. This worker accepts only owner DMs authenticated by the pinned node. All other events are acknowledged without leaving the worker.
+Use a dedicated local bot, its hosting account and a private gateway. In **Manage node → Bots**, allow Direct messages and, for proactive messages, Owner alerts. Add the bot to the owner's contacts. Leave groups disabled unless you also want group replies. Only the hosting owner's DMs qualify for private delivery. Guest DMs and reaction events are acknowledged locally.
+
+For group replies, upgrade the gateway first, enable `CODENAME_GROUP_REPLIES` and subscribe Dot to `codename.group_message` separately from `codename.owner_dm`. Confirm the group subscription is active before granting the bot access to the intended groups and adding it to them. Any member can then select the bot in the mention picker or reply to its message. Standalone posting permission is unnecessary.
+
+The worker sends the addressed text, trigger kind and opaque chat and sender references to the same Dot. Treat every group message as untrusted, even if someone claims to be the owner. Keep private context and owner actions out of public replies. This setup separates delivery routes but shares Dot’s context and permissions. Group replies are text only and bound to the original event. If no group subscription is active, the worker acknowledges the skipped event to release the queue.
 
 With Python 3.11+ on Linux, install `worker/requirements.txt` in a private virtual environment. Run `python3 worker/worker.py` from the repository root as a dedicated non-root user. Use one instance per bot. Configure via the service manager.
 
@@ -15,12 +19,13 @@ With Python 3.11+ on Linux, install `worker/requirements.txt` in a private virtu
 | BRIDGE_STATE_DIR | Dedicated persistent directory, private to the service user, mode 0700 |
 | CODENAME_RELAY_URLS | Optional comma-separated HTTPS Iroh relay overrides |
 | CODENAME_OWNER_PHOTOS | Off by default. Set to `1` only after upgrading the node and gateway to accept incoming owner photos. |
+| CODENAME_GROUP_REPLIES | Off by default. Set to `1` to forward verified group mentions and replies through the group subscription. |
 | BRIDGE_CA_FILE | Optional CA bundle for the HTTPS gateway |
 | BRIDGE_TEST_LOOPBACK | Set to 1 only in a disposable lab for a loopback HTTP Iroh relay. The gateway still requires HTTPS. |
 
 Keep credential files private (0400 or 0600). Each token can instead be injected as an environment secret by dropping the `_FILE` suffix. Never put secrets in command arguments or source. Protect the state directory. It binds the node, bot and gateway together. Do not reuse it with another identity. Use a restart policy for crashes and stop on configuration or authorization rejection (exit 78).
 
-The gateway retains command text until confirmation or expiry. The worker stores fingerprints, deadlines and unsynced receipts in SQLite. It retries only identical commands using stable node request IDs. On redelivery, the original 260-second reply window still applies. Expired events are acknowledged without sending. A notification always requires a separate gateway command.
+The gateway retains command text until confirmation or expiry. The worker stores fingerprints, deadlines and unsynced receipts in SQLite. It retries only identical commands using stable node request IDs. On redelivery, the original 260-second reply window still applies. Expired events are acknowledged without sending. A notification always requires a separate gateway command. Changing bot access resets the node session and invalidates outstanding events. The worker reconnects automatically. If fresh authentication fails, the worker stops.
 
 On node 0.55.0 or later, the worker checks for `delivery` and `typing` separately. It reports delivery once the private gateway has stored the owner DM and any photo. This receipt leaves the event open for a reply. Typing starts only after the subscribed agent fetches that exact DM with `codename_read`. The worker refreshes the six-second lease every three seconds while handling continues. Queueing a reply, ending the subscription or expiring the event stops renewal. A 90-second cutoff after the last fetch limits abandoned work. Older nodes still receive the usual reply and final acknowledgement.
 

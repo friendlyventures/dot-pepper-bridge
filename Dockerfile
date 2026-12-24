@@ -11,7 +11,7 @@ RUN --network=none python -B -m unittest
 
 FROM base
 LABEL org.opencontainers.image.source="https://github.com/friendlyventures/dot-codename-bridge" \
-      org.opencontainers.image.description="Owner-only Codename bot worker for a private Dot gateway"
+      org.opencontainers.image.description="Codename bot worker with optional group replies for a private Dot gateway"
 COPY --from=checks /app/worker.py /app/start.py ./
 HEALTHCHECK --interval=10s --timeout=5s --start-period=100s --retries=3 CMD ["python", "-B", "/app/start.py", "health"]
 ENTRYPOINT ["python", "-B", "/app/start.py"]
