@@ -520,7 +520,7 @@ async def execute(wire, gateway, journal, command, event, photos):
     journal.commit(kind, key)
 
 
-async def pump(wire, gateway, journal, photos, owner_photos, caps):
+async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
     loop = asyncio.get_running_loop()
     poll = 0
     event = None
@@ -584,6 +584,8 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps):
             if activity is not None:
                 require(event and isinstance(activity, dict) and set(activity) == {"id", "typing"}
                         and activity["id"] == event["id"] and type(activity["typing"]) is bool)
+            if readiness is not None:
+                readiness.synced()
             if event:
                 if now() >= event["expiresAt"]:
                     continue
@@ -624,7 +626,7 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps):
         wire.incoming = await wire.receive(max(wait, 0))
 
 
-async def session(conn, peer, bot, token, gateway, journal):
+async def session(conn, peer, bot, token, gateway, journal, readiness=None):
     require(conn.remote_id().to_bytes() == peer.to_bytes() and conn.alpn() == ALPN,
             "Unexpected node or protocol")
     async with asyncio.timeout(10):
@@ -640,8 +642,10 @@ async def session(conn, peer, bot, token, gateway, journal):
         require(isinstance(caps, list) and {"reply", "ack", "notify"}.issubset(caps),
                 "Required bot capabilities unavailable")
         require(not owner_photos or "ownerPhotos" in caps, "Incoming photos unavailable")
-        await pump(wire, gateway, journal, "photo" in caps, owner_photos, caps)
+        await pump(wire, gateway, journal, "photo" in caps, owner_photos, caps, readiness)
     finally:
+        if readiness is not None:
+            readiness.disconnect()
         await wire.close()
 
 
@@ -668,7 +672,7 @@ def configuration():
     return node, bot, url, token, gateway, relays
 
 
-async def main():
+async def main(readiness=None):
     os.umask(0o077)
     node, bot, url, token, gateway, relays = configuration()
     journal = Journal(os.environ["BRIDGE_STATE_DIR"], f"{node}/{bot}/{url}")
@@ -683,7 +687,7 @@ async def main():
                 conn = await connect(endpoint, peer, relays)
                 start = time.monotonic()
                 try:
-                    await session(conn, peer, bot, token, gateway, journal)
+                    await session(conn, peer, bot, token, gateway, journal, readiness)
                 finally:
                     conn.close(0, b"")
                     if time.monotonic() - start > 60:

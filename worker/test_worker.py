@@ -108,6 +108,28 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             await self.run_session(Connection(f), sync, worker.Stop)
         sync.assert_not_called()
 
+    async def test_readiness_is_scoped_to_an_authenticated_synced_session(self):
+        ready = Mock()
+        gateway = Mock()
+        journal = worker.Journal(self.temp.name, "bridge")
+        self.addCleanup(journal.close)
+        for frame, response, expected in (
+            (dict(READY, botId="other"), None, worker.Stop),
+            (READY, worker.RetryGateway(), ConnectionError),
+            (READY, {"command": REPLY}, worker.Stop),
+            (READY, {"command": None}, ConnectionError),
+        ):
+            conn = Connection(frame)
+            gateway.sync.side_effect = [response]
+            with self.assertRaises(expected):
+                await worker.session(conn, conn.peer, "bot", "synthetic", gateway, journal, ready)
+            if response == {"command": None}:
+                ready.synced.assert_called_once()
+            else:
+                ready.synced.assert_not_called()
+            ready.disconnect.assert_called_once()
+            ready.reset_mock()
+
     def test_exclusive_directory_and_pinned_identity(self):
         journal = worker.Journal(self.temp.name, "one")
         try:
@@ -140,7 +162,16 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(sent.wait(1))
 
         conn = SlowConnection(READY, EVENT, dict(type="pong"))
-        with patch("worker.HEARTBEAT", 0.05):
+        gateway_call = worker.Stream.gateway_call
+
+        async def due_during_sync(wire, *args):
+            # Force one ping during the first call. A short global interval
+            # can race auth or send a second ping on slow emulated builds.
+            if not sent.is_set():
+                wire.ping = 0
+            return await gateway_call(wire, *args)
+
+        with patch.object(worker.Stream, "gateway_call", due_during_sync):
             await self.run_session(conn, sync)
         self.assertEqual(bodies[1]["event"]["id"], EVENT["eventId"])
 

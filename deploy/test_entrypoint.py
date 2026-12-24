@@ -3,6 +3,7 @@ import contextlib
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import start
 import worker
@@ -11,6 +12,7 @@ with TemporaryDirectory() as home:
     start.private = Path(home) / "private"
     start.state = Path(home) / "state"
     start.halted = start.state / "halted"
+    start.heartbeat = Path(home) / "heartbeat"
     start.private.mkdir(mode=0o700)
     start.state.mkdir(mode=0o700)
     origin = "https://example.invalid"
@@ -34,7 +36,15 @@ with TemporaryDirectory() as home:
     token.chmod(0o600)
     sys.argv = ["start"]
     with contextlib.closing(worker.Journal(start.state, f"{node}/{bot}/{origin}")):
+        assert not start.healthy()
+        ready = start.Readiness()
+        ready.synced()
         assert start.healthy()
+        with patch("start.time.monotonic_ns", return_value=start.time.monotonic_ns() + 46_000_000_000):
+            assert not start.healthy()
+        start.halted.touch()
+        assert not start.healthy()
+        start.halted.unlink()
         try:
             start.main()
         except SystemExit as err:
@@ -42,4 +52,13 @@ with TemporaryDirectory() as home:
         else:
             raise AssertionError("second worker accepted")
         assert not start.halted.exists()
+        assert start.healthy()
+        ready.disconnect()
+        assert not start.healthy()
+        ready.synced()
+        assert start.healthy()
+        ready.disconnect()
+    # A restart with the same journal cannot inherit the last fresh timestamp.
+    with contextlib.closing(worker.Journal(start.state, f"{node}/{bot}/{origin}")):
+        assert not start.healthy()
     assert not start.healthy()

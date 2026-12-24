@@ -5,21 +5,49 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 private = Path("/private")
 state = Path("/state")
 halted = state / "halted"
+heartbeat = Path("/tmp/bridge-sync")
+MAX_AGE = 45
+
+
+class Readiness:
+    """Keep the marker locked only during a synced session, on container tmpfs."""
+    def __init__(self):
+        self.file = None
+
+    def synced(self):
+        if self.file is None:
+            # Discard stale timestamps before acquiring the lock. Process exit
+            # releases it even after SIGKILL. Never write to the durable journal.
+            self.file = heartbeat.open("w")
+            fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self.file.seek(0)
+        self.file.write(str(time.monotonic_ns()))
+        self.file.truncate()
+        self.file.flush()
+
+    def disconnect(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
 
 
 def healthy():
-    # Local liveness only. The worker owns this lock while reconnecting too.
-    if halted.exists() or not (state / "lock").is_file():
+    if halted.exists():
         return False
-    with (state / "lock").open() as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
+    try:
+        with heartbeat.open() as marker:
+            try:
+                fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                age = time.monotonic_ns() - int(marker.read(32))
+                return 0 <= age < MAX_AGE * 1_000_000_000
+    except (OSError, ValueError):
+        pass
     return False
 
 
@@ -27,7 +55,7 @@ async def serve(worker):
     # Cancel through the existing stream, QUIC endpoint and journal cleanup paths.
     task = asyncio.current_task()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-    await worker.main()
+    await worker.main(Readiness())
 
 
 def main():

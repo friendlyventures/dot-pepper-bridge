@@ -13,5 +13,5 @@ FROM base
 LABEL org.opencontainers.image.source="https://github.com/friendlyventures/dot-codename-bridge" \
       org.opencontainers.image.description="Owner-only Codename bot worker for a private Dot gateway"
 COPY --from=checks /app/worker.py /app/start.py ./
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=2 CMD ["python", "-B", "/app/start.py", "health"]
+HEALTHCHECK --interval=10s --timeout=5s --start-period=100s --retries=3 CMD ["python", "-B", "/app/start.py", "health"]
 ENTRYPOINT ["python", "-B", "/app/start.py"]
