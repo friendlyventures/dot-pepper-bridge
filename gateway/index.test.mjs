@@ -36,7 +36,7 @@ test('an addressed group message requires a live group grant and cannot enter th
     deliveries.push(body);
     return new Response(null,{status:204});
   });
-  const params = {name:'codename.group_message',arguments:{},delivery:{mode:'webhook',
+  const params = {name:'pepper.group_message',arguments:{},delivery:{mode:'webhook',
     url:'https://connectors.api.openai.com/webhook/mcp-events/'+randomUUID(),
     secret:'whsec_'+randomBytes(32).toString('base64')}};
   const group = {kind:'mention',chatId:'opaque-room',senderId:'opaque-member'};
@@ -46,27 +46,27 @@ test('an addressed group message requires a live group grant and cannot enter th
   assert.deepEqual(await sync(body),skipped);
   assert.equal((await post('/bridge/sync',{event},worker)).status,400);
   assert.ok((await rpc('events/subscribe',params)).result.id);
-  const poll = async ()=> (await post('/bridge/sync',body,{...worker,'x-codename-activity':'1'})).json();
+  const poll = async ()=> (await post('/bridge/sync',body,{...worker,'x-pepper-activity':'1'})).json();
   assert.deepEqual(await poll(),{command:null});
   assert.equal(deliveries.length,1);
   assert.deepEqual(deliveries[0].data,{messageId:event.id});
   const args = {messageId:event.id}, reply = {...args,text:'group answer'};
-  assert.equal((await call('codename_read',args)).status,'unavailable');
-  assert.equal((await call('codename_reply',reply)).status,'unavailable');
-  assert.deepEqual(await call('codename_group_read',args),{...args,...group,text:event.text,expiresAt:event.expiresAt});
+  assert.equal((await call('pepper_read',args)).status,'unavailable');
+  assert.equal((await call('pepper_reply',reply)).status,'unavailable');
+  assert.deepEqual(await call('pepper_group_read',args),{...args,...group,text:event.text,expiresAt:event.expiresAt});
   for (const text of ['\u0085','\ud800']) {
-    assert.equal((await call('codename_group_reply',{...args,text})).code,-32602);
+    assert.equal((await call('pepper_group_reply',{...args,text})).code,-32602);
   }
-  assert.equal((await call('codename_group_reply',reply)).status,'queued');
+  assert.equal((await call('pepper_group_reply',reply)).status,'queued');
   assert.deepEqual(await poll(),{command:{kind:'reply',group:true,id:event.id,text:reply.text}});
   const saved = env.DB.prepare("SELECT * FROM bridge_queue WHERE id=?").bind(event.id).first();
   for (const value of [group.chatId,group.senderId,event.text,reply.text]) assert.ok(!JSON.stringify(saved).includes(value));
   const dm = {id:randomUUID(),text:'owner',expiresAt:event.expiresAt};
   await sync({event:dm});
-  assert.equal((await call('codename_group_read',{messageId:dm.id})).status,'unavailable');
-  assert.equal((await call('codename_group_reply',{...reply,messageId:dm.id})).status,'unavailable');
+  assert.equal((await call('pepper_group_read',{messageId:dm.id})).status,'unavailable');
+  assert.equal((await call('pepper_group_reply',{...reply,messageId:dm.id})).status,'unavailable');
   await rpc('events/unsubscribe',params);
-  assert.equal((await call('codename_group_read',args)).status,'unavailable');
+  assert.equal((await call('pepper_group_read',args)).status,'unavailable');
   assert.deepEqual(await poll(),skipped);
 });
 
@@ -77,10 +77,10 @@ test('captionless photos require exact, live, owner-scoped reads and vanish afte
   const photo = {sha256:createHash('sha256').update(bytes).digest('hex'),size:bytes.length};
   const event = {id,text:'',expiresAt,photo};
   const upload = (data=bytes,headers=worker)=>gateway.fetch(new Request('https://test.invalid/bridge/input-photo',{
-    method:'POST',body:data,headers:{'content-type':'image/jpeg','x-codename-event':id,
-      'x-codename-expires':String(expiresAt),...headers}
+    method:'POST',body:data,headers:{'content-type':'image/jpeg','x-pepper-event':id,
+      'x-pepper-expires':String(expiresAt),...headers}
   }),env,{});
-  const read = (messageId=id,headers=owner)=>rpc('tools/call',{name:'codename_read',arguments:{messageId}},headers);
+  const read = (messageId=id,headers=owner)=>rpc('tools/call',{name:'pepper_read',arguments:{messageId}},headers);
   assert.equal((await upload(bytes,owner)).status,401);
   assert.equal((await upload(Buffer.alloc(393217))).status,413);
   assert.equal((await upload(Buffer.alloc(12))).status,400);
@@ -115,7 +115,7 @@ test('captionless photos require exact, live, owner-scoped reads and vanish afte
 test('photos require a capable worker and exact active owner slot, survive URL rotation, and are erased on receipt', async t=>{
   const {worker,owner,post,sync,call,rpc,env} = setup(t);
   const event = {id:randomUUID(),text:'picture',expiresAt:Date.now()+240000};
-  const spec = (await rpc('tools/list',{})).result.tools.find(t=>t.name==='codename_reply_photo');
+  const spec = (await rpc('tools/list',{})).result.tools.find(t=>t.name==='pepper_reply_photo');
   assert.deepEqual(spec._meta['openai/fileParams'],['photo']);
   const photo = {file_id:'uploaded',download_url:'https://files.oaiusercontent.com/file.png'};
   const reply = (file=photo,id=event.id)=>call(spec.name,{messageId:id,photo:file});
@@ -130,7 +130,7 @@ test('photos require a capable worker and exact active owner slot, survive URL r
   await sync({event});
   assert.equal((await reply()).status,'photo_unavailable');
   await sync({event,photo:true});
-  assert.equal((await call('codename_status',{})).photoAvailable,true);
+  assert.equal((await call('pepper_status',{})).photoAvailable,true);
   assert.equal((await reply(photo,randomUUID())).status,'unavailable');
   for (const url of ['http://files.oaiusercontent.com/a','https://files.oaiusercontent.com.evil.invalid/a',
     'https://files.oaiusercontent.com@localhost/b','https://localhost/a','https://files.oaiusercontent.com:444/a']) {
@@ -154,7 +154,7 @@ test('photos require a capable worker and exact active owner slot, survive URL r
   assert.equal((await get(req)).status,404);
   assert.equal(env.DB.prepare('SELECT COUNT(*) n FROM bridge_photos').first().n,0);
   assert.equal((await reply()).status,'sent');
-  const alert = ()=>call('codename_notify_photo',{requestId:'photo.test',photo,caption:'Hello'});
+  const alert = ()=>call('pepper_notify_photo',{requestId:'photo.test',photo,caption:'Hello'});
   fetch.mock.mockImplementationOnce(async()=>Response.redirect('https://localhost/'));
   assert.equal((await alert()).status,'invalid_photo');
   assert.equal((await alert()).status,'queued');
@@ -182,24 +182,24 @@ test('only the subscribed agent reading this exact DM signals handling, bounded 
     const body = JSON.parse(opts.body);
     return body.challenge ? Response.json({challenge:body.challenge}) : new Response(null,{status:204});
   });
-  const params = {name:'codename.owner_dm',arguments:{},delivery:{mode:'webhook',
+  const params = {name:'pepper.owner_dm',arguments:{},delivery:{mode:'webhook',
     url:'https://connectors.api.openai.com/webhook/mcp-events/'+randomUUID(),
     secret:'whsec_'+randomBytes(32).toString('base64')}};
   assert.ok((await rpc('events/subscribe',params)).result.id);
   const id = randomUUID(), event = {id,text:'A question',expiresAt:now+220000};
-  const poll = async ()=> (await post('/bridge/sync',{event},{...worker,'x-codename-activity':'1'})).json();
+  const poll = async ()=> (await post('/bridge/sync',{event},{...worker,'x-pepper-activity':'1'})).json();
   assert.deepEqual(await sync({event}),{command:null});
-  await call('codename_status',{});
-  await call('codename_read',{messageId:randomUUID()});
+  await call('pepper_status',{});
+  await call('pepper_read',{messageId:randomUUID()});
   assert.deepEqual((await poll()).activity,{id,typing:false});
-  await call('codename_read',{messageId:id});
+  await call('pepper_read',{messageId:id});
   assert.deepEqual((await poll()).activity,{id,typing:true});
   now += 91000;
   assert.equal((await poll()).activity.typing,false);
-  await call('codename_read',{messageId:id});
+  await call('pepper_read',{messageId:id});
   assert.equal((await poll()).activity.typing,true);
-  await call('codename_reply',{messageId:id,text:'Reply'});
-  await call('codename_read',{messageId:id});
+  await call('pepper_reply',{messageId:id,text:'Reply'});
+  await call('pepper_read',{messageId:id});
   assert.equal((await poll()).activity.typing,false);
   await sync({done:{id,kind:'reply'}});
   assert.equal((await poll()).activity,undefined);
@@ -208,15 +208,15 @@ test('only the subscribed agent reading this exact DM signals handling, bounded 
 test('private DM is readable by one principal only while leased and live',async t=>{
   const {env,owner,worker,post,sync,call} = setup(t);
   const event = {id:randomUUID(),text:'private question',expiresAt:Date.now()+240000};
-  const read = headers => call('codename_read',{messageId:event.id},headers);
+  const read = headers => call('pepper_read',{messageId:event.id},headers);
   assert.equal((await post('/bridge/sync',{event},owner)).status,401);
   assert.deepEqual(await sync({event}),{command:null});
   assert.equal((await read(worker)).code,-32001);
   assert.equal((await read()).text,event.text);
   assert.equal((await read({...owner,'oai-authenticated-user-id':'other'})).code,-32001);
   assert.equal((await read({...owner,'oai-authenticated-user-email':'other@example.invalid'})).code,-32001);
-  assert.equal((await call('codename_read',{messageId:randomUUID()})).status,'unavailable');
-  assert.equal((await call('codename_read',{messageId:event.id,chatId:'other'})).code,-32602);
+  assert.equal((await call('pepper_read',{messageId:randomUUID()})).status,'unavailable');
+  assert.equal((await call('pepper_read',{messageId:event.id,chatId:'other'})).code,-32602);
   assert.equal((await post('/bridge/sync',{event:{...event,text:'other'}},worker)).status,400);
   const db = env.DB;
   assert.ok(!JSON.stringify(db.prepare('SELECT * FROM bridge_queue').first()).includes(event.text));
@@ -226,7 +226,7 @@ test('private DM is readable by one principal only while leased and live',async 
   assert.equal((await read()).text,event.text);
   db.prepare('UPDATE bridge_queue SET expires=0').run();
   assert.equal((await read()).status,'unavailable');
-  assert.equal((await call('codename_reply',{messageId:event.id,text:'late'})).status,'unavailable');
+  assert.equal((await call('pepper_reply',{messageId:event.id,text:'late'})).status,'unavailable');
   assert.deepEqual(await sync({}),{command:null});
   assert.equal(db.prepare('SELECT incoming FROM bridge_queue').first().incoming,null);
 });
@@ -234,7 +234,7 @@ test('private DM is readable by one principal only while leased and live',async 
 test('one immutable reply, exact event only, no notify fallback, retries survive lost acknowledgements',async t=>{
   const {sync,call} = setup(t);
   const event = {id:randomUUID(),text:'question',expiresAt:Date.now()+240000};
-  const reply = text=>call('codename_reply',{messageId:event.id,text});
+  const reply = text=>call('pepper_reply',{messageId:event.id,text});
   await sync({event});
   assert.equal((await reply('✨'.repeat(1500))).code,-32602);
   assert.equal((await reply('hello')).status,'queued');
@@ -247,7 +247,7 @@ test('one immutable reply, exact event only, no notify fallback, retries survive
   await sync({done:{kind:'reply',id:event.id}});
   assert.deepEqual(await sync({event}),{command:null});
   assert.equal((await reply('hello')).status,'sent');
-  const notify = text=>call('codename_notify',{requestId:'notice.42',text});
+  const notify = text=>call('pepper_notify',{requestId:'notice.42',text});
   assert.equal((await notify('one')).status,'queued');
   assert.equal((await notify('two')).status,'conflict');
   assert.deepEqual(await sync({}),{command:{kind:'notify',id:'notice.42',text:'one'}});

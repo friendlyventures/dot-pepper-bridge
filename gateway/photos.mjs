@@ -43,7 +43,7 @@ export async function download(file) {
 
 const checksum = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data)),
   byte => byte.toString(16).padStart(2,'0')).join('');
-const aad = (kind,id,sha) => new TextEncoder().encode('codename:photo:'+kind+':'+id+':'+sha);
+const aad = (kind,id,sha) => new TextEncoder().encode('pepper:photo:'+kind+':'+id+':'+sha);
 
 // Keep each row below D1's row limit. Enqueue and store the sealed bytes
 // in one transaction, conditional on winning the immutable output binding.
@@ -61,7 +61,7 @@ export function binary(s) {
 
 // A node has already decoded this still image and the worker has checked
 // its identity. Stage it before the event can wake the owner. Only a live
-// codename_read on the exact event can return it.
+// pepper_read on the exact event can return it.
 export async function storeInput(q,key,request,id,expires) {
   const limit = 384 * 1024;
   if (!request.body || Number(request.headers.get('content-length')) > limit) return 413;

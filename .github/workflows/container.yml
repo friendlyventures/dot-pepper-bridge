@@ -24,7 +24,7 @@ jobs:
       - run: docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777,noexec,nosuid,nodev,size=16m --entrypoint python bridge:check -B - < deploy/test_entrypoint.py
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.repository == 'friendlyventures/dot-pepper-bridge' && startsWith(github.ref, 'refs/tags/v')
     needs: test
     concurrency: publish-worker
     runs-on: ubuntu-24.04

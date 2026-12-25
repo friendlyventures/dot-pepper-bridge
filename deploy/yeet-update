@@ -8,8 +8,8 @@ import re
 import subprocess
 import time
 
-SERVICE = "codename-inbox"
-IMAGE = "ghcr.io/friendlyventures/dot-codename-bridge:latest"
+SERVICE = "pepper-inbox"
+IMAGE = "ghcr.io/friendlyventures/dot-pepper-bridge:latest"
 CONTAINER = f"catch-{SERVICE}-worker-1"
 BIN = Path("/flash/yeet/services") / SERVICE / "bin"
 ENV = {"PATH": "/run/current-system/sw/bin", "HOME": str(Path.cwd())}
@@ -34,7 +34,7 @@ def version(digest):
                             "{{json .Config.Labels}}", digest))
     key = "org.opencontainers.image."
     value = labels.get(key + "version", "")
-    if (labels.get(key + "source") != "https://github.com/friendlyventures/dot-codename-bridge"
+    if (labels.get(key + "source") != "https://github.com/friendlyventures/dot-pepper-bridge"
             or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", value)):
         raise RuntimeError("expected a versioned bridge release")
     return tuple(map(int, value.split(".")))

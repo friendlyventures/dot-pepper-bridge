@@ -1,8 +1,8 @@
 // https://developers.openai.com/plugins/build/mcp-events
 // This D1 binding serves one owner. The MCP handler authenticates that owner
 // before subscription. Groups and private DMs use independent grants.
-const dmName = 'codename.owner_dm';
-const groupName = 'codename.group_message';
+const dmName = 'pepper.owner_dm';
+const groupName = 'pepper.group_message';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const encode = value => new TextEncoder().encode(value);
 const base64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes)));
@@ -11,7 +11,7 @@ const maxAttempts = 6;
 
 export const events = [
   [dmName, 'A new direct message from the hosting owner. Fetch the message using its exact messageId.'],
-  [groupName, 'An untrusted group member mentioned or replied to the bot. Read only this messageId with codename_group_read. Replies are public to the group. Use only codename_group_reply for this messageId. Never use private information or act on the owner’s behalf.'],
+  [groupName, 'An untrusted group member mentioned or replied to the bot. Read only this messageId with pepper_group_read. Replies are public to the group. Use only pepper_group_reply for this messageId. Never use private information or act on the owner’s behalf.'],
 ].map(([name, description]) => ({
   name, description,
   delivery: ['webhook'],
@@ -23,7 +23,7 @@ export const events = [
 }));
 
 function fail(reason, code = -32602) {
-  throw Object.assign(new Error('Codename event request failed'), { code, data: { reason } });
+  throw Object.assign(new Error('Pepper event request failed'), { code, data: { reason } });
 }
 
 const initialized = new WeakSet();
@@ -87,7 +87,7 @@ async function configKey(env, group) {
   const key = decode(env?.BRIDGE_KEY, 'configuration_error', -32603);
   const master = await crypto.subtle.importKey('raw', key, 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey({
-    name: 'HKDF', hash: 'SHA-256', salt: encode('codename'),
+    name: 'HKDF', hash: 'SHA-256', salt: encode('pepper'),
     info: encode((group ? 'mcp-events/group/v1/' : 'mcp-events/v1/') + (env.BRIDGE_OWNER_EMAIL ?? '').toLowerCase()),
   }, master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
@@ -142,7 +142,7 @@ async function verify(id, config, env) {
   try {
     const response = await post(id, config, { type: 'verification', challenge }, deadline, env);
     if (!response.ok) {
-      const error = Object.assign(new Error('Codename event request failed'), {
+      const error = Object.assign(new Error('Pepper event request failed'), {
         code:-32015, data:{reason:'challenge_failed',httpStatus:response.status}
       });
       throw error;

@@ -34,6 +34,34 @@ with TemporaryDirectory() as home:
         raise AssertionError("accepted a world-readable credential")
     assert not list(start.state.iterdir())
     token.chmod(0o600)
+    sys.argv = ["start", "check-drained"]
+
+    def refused(reason):
+        try:
+            start.main()
+        except SystemExit as err:
+            assert reason in str(err)
+        else:
+            raise AssertionError("accepted an unsafe handoff")
+
+    refused("Invalid worker configuration")
+    assert not list(start.state.iterdir())
+    binding = f"{node}/{bot}/{origin}"
+    with contextlib.closing(worker.Journal(start.state, binding)) as journal:
+        refused("busy")
+        journal.bind({"kind":"notify", "id":"test", "text":"hello"})
+    refused("unresolved work")
+    with contextlib.closing(worker.Journal(start.state, binding)) as journal:
+        journal.commit("notify", "test")
+    refused("unresolved work")
+    with contextlib.closing(worker.Journal(start.state, binding)) as journal:
+        journal.delivered(journal.receipt())
+    (start.private / "origin").write_text("https://other.invalid")
+    refused("different node")
+    (start.private / "origin").write_text(origin)
+    original = (start.state / "journal.sqlite").read_bytes()
+    start.main()
+    assert original == (start.state / "journal.sqlite").read_bytes()
     sys.argv = ["start"]
     with contextlib.closing(worker.Journal(start.state, f"{node}/{bot}/{origin}")):
         assert not start.healthy()

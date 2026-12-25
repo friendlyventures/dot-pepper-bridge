@@ -1,4 +1,4 @@
-"""Codename/Dot bridge for owner DMs and optional addressed group messages."""
+"""Pepper/Dot bridge for owner DMs and optional addressed group messages."""
 import asyncio
 import base64
 import contextlib
@@ -23,7 +23,7 @@ import warnings
 import iroh
 from PIL import Image, ImageOps
 
-ALPN = b"codename/bot/1"
+ALPN = b"pepper/bot/1"
 RELAYS = "https://use1-1.relay.n0.iroh.link./,https://usw1-1.relay.n0.iroh.link./"
 LIMIT = 65536
 WINDOW_MS = 260_000
@@ -141,8 +141,8 @@ class Gateway:
     def input_photo(self, event, jpeg):
         headers = {
             "Content-Type": "image/jpeg",
-            "X-Codename-Event": event["id"],
-            "X-Codename-Expires": str(event["expiresAt"]),
+            "X-Pepper-Event": event["id"],
+            "X-Pepper-Expires": str(event["expiresAt"]),
         }
         with self.post("/bridge/input-photo", jpeg, headers) as response:
             require(response.status not in (401, 403), "Gateway rejected credentials")
@@ -151,7 +151,7 @@ class Gateway:
                 raise RetryGateway
 
     def sync(self, body):
-        with self.post("/bridge/sync", body, {"X-Codename-Activity": "1"}) as response:
+        with self.post("/bridge/sync", body, {"X-Pepper-Activity": "1"}) as response:
             require(response.status == 200 and response.headers.get_content_type() == "application/json",
                     "Gateway rejected sync")
             data = decode(response.read(LIMIT + 1))
@@ -576,7 +576,7 @@ async def execute(wire, gateway, journal, command, event, photos):
 
 async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
     loop = asyncio.get_running_loop()
-    groups = os.getenv("CODENAME_GROUP_REPLIES") == "1"
+    groups = os.getenv("PEPPER_GROUP_REPLIES") == "1"
     poll = 0
     event = None
     input_jpeg = None
@@ -697,7 +697,7 @@ async def session(conn, peer, bot, token, gateway, journal, readiness=None):
     async with asyncio.timeout(10):
         wire = Stream(await conn.open_bi())
     try:
-        owner_photos = os.getenv("CODENAME_OWNER_PHOTOS") == "1"
+        owner_photos = os.getenv("PEPPER_OWNER_PHOTOS") == "1"
         auth = {"type": "auth", "token": token}
         if owner_photos:
             auth["ownerPhotos"] = True
@@ -731,13 +731,13 @@ async def connect(endpoint, peer, relays):
 
 
 def configuration():
-    node, bot = os.environ["CODENAME_NODE_ID"], os.environ["CODENAME_BOT_ID"]
+    node, bot = os.environ["PEPPER_NODE_ID"], os.environ["PEPPER_BOT_ID"]
     require(all(re.fullmatch("[a-f0-9]{64}", v) for v in (node, bot)), "Invalid node or bot ID")
     url = os.environ["BRIDGE_URL"].rstrip("/")
-    token, site, worker = map(secret, ("CODENAME_BOT_TOKEN", "BRIDGE_SITE_TOKEN", "BRIDGE_WORKER_TOKEN"))
+    token, site, worker = map(secret, ("PEPPER_BOT_TOKEN", "BRIDGE_SITE_TOKEN", "BRIDGE_WORKER_TOKEN"))
     require(len({token, site, worker}) == 3, "Use separate credentials")
     gateway = Gateway(url, site, worker)
-    relays = [u.strip() for u in os.getenv("CODENAME_RELAY_URLS", RELAYS).split(",")]
+    relays = [u.strip() for u in os.getenv("PEPPER_RELAY_URLS", RELAYS).split(",")]
     for relay in relays:
         origin(relay, os.getenv("BRIDGE_TEST_LOOPBACK") == "1")
     return node, bot, url, token, gateway, relays

@@ -1,10 +1,10 @@
 services:
   worker:
-    image: ghcr.io/friendlyventures/dot-codename-bridge:latest
+    image: ghcr.io/friendlyventures/dot-pepper-bridge:latest
     restart: unless-stopped
     environment:
-      CODENAME_OWNER_PHOTOS: "1"
-      CODENAME_GROUP_REPLIES: "0"
+      PEPPER_OWNER_PHOTOS: "1"
+      PEPPER_GROUP_REPLIES: "0"
     init: true
     stop_grace_period: 20s
     read_only: true

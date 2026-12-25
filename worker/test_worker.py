@@ -87,7 +87,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.clock = patch("worker.now", return_value=1000).start()
-        patch.dict(os.environ, CODENAME_OWNER_PHOTOS="0", CODENAME_GROUP_REPLIES="0").start()
+        patch.dict(os.environ, PEPPER_OWNER_PHOTOS="0", PEPPER_GROUP_REPLIES="0").start()
         self.addCleanup(patch.stopall)
 
     async def run_session(self, conn, sync, error=ConnectionError, peer=None, photo=None, upload=None, progress=False):
@@ -190,7 +190,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(not b for b in seen))
 
     async def test_group_reply_and_redelivery_are_bound_to_one_event(self):
-        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        os.environ["PEPPER_GROUP_REPLIES"] = "1"
         ready = dict(READY, capabilities=READY["capabilities"] + ["delivery", "typing"])
         seen = []
         key = GROUP["eventId"]
@@ -220,7 +220,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f["type"] for f in final.sent], ["auth", "ack"])
 
     async def test_group_rejects_mixed_audiences_and_media(self):
-        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        os.environ["PEPPER_GROUP_REPLIES"] = "1"
         for frame in (dict(EVENT, owner=False), dict(GROUP, kind="reaction"), dict(GROUP, owner=True),
                       dict(GROUP, photo={}), dict(GROUP, senderId=""), dict(GROUP, text=" \ufeff ")):
             seen = []
@@ -238,7 +238,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([f["type"] for f in conn.sent], ["auth"])
 
     async def test_group_skip_releases_queue_without_exposing_owner_dm(self):
-        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        os.environ["PEPPER_GROUP_REPLIES"] = "1"
         key = GROUP["eventId"]
         seen = []
         def sync(body):
@@ -256,7 +256,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conn.sent[1:], [dict(type="ack", eventId=key)])
 
     async def test_access_change_invalidates_pending_event_and_reconnects(self):
-        os.environ["CODENAME_GROUP_REPLIES"] = "1"
+        os.environ["PEPPER_GROUP_REPLIES"] = "1"
         for code in ("unauthorized", "forbidden"):
             key = str(uuid4())
             def sync(body):
@@ -299,7 +299,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("ownerPhotos", conn.sent[0])
         self.assertEqual([m["type"] for m in conn.sent], ["auth", "ack"])
         self.assertTrue(all("ownerPhotos" not in b for b in seen))
-        os.environ["CODENAME_OWNER_PHOTOS"] = "1"
+        os.environ["PEPPER_OWNER_PHOTOS"] = "1"
         await self.run_session(Connection(PHOTOS), seen.append, worker.Stop, upload=upload)
         for update in (dict(kind="mention"), dict(owner=False), dict(owner=1), dict(destinationId="group"),
                        dict(photo=dict(frame["photo"], size=393217)), dict(photo=dict(frame["photo"], width=1601))):
@@ -310,7 +310,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         upload.assert_not_called()
 
     async def test_owner_jpeg_retries_exact_bytes_then_syncs_empty_caption(self):
-        os.environ["CODENAME_OWNER_PHOTOS"] = "1"
+        os.environ["PEPPER_OWNER_PHOTOS"] = "1"
         frame, chunks = incoming()
         gateway = worker.Gateway("https://example.invalid", "testsite", "testworker")
         seen = []
@@ -334,8 +334,8 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(*conn.request.call_args_list)
             method, path, raw, headers = conn.request.call_args.args
             self.assertEqual((method, path), ("POST", "/bridge/input-photo"))
-            self.assertEqual(headers, {**gateway.headers, "Content-Type": "image/jpeg", "X-Codename-Event": key,
-                                       "X-Codename-Expires": "261000"})
+            self.assertEqual(headers, {**gateway.headers, "Content-Type": "image/jpeg", "X-Pepper-Event": key,
+                                       "X-Pepper-Expires": "261000"})
             self.assertNotIn(b"private description", raw)
             with Image.open(BytesIO(raw)) as clean:
                 self.assertEqual(clean.size, (220, 320))
@@ -345,7 +345,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
                                              event=dict(id=key, text="", expiresAt=261000, photo=meta)))
 
     async def test_corrupt_photo_never_forwards_caption_or_bytes(self):
-        os.environ["CODENAME_OWNER_PHOTOS"] = "1"
+        os.environ["PEPPER_OWNER_PHOTOS"] = "1"
         frame, chunks = incoming("secret")
         seen, upload = [], Mock()
         frame["photo"]["sha256"] = "0" * 64
@@ -356,7 +356,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         upload.assert_not_called()
 
     async def test_read_bound_to_exact_event_offset_and_original_deadline(self):
-        os.environ["CODENAME_OWNER_PHOTOS"] = "1"
+        os.environ["PEPPER_OWNER_PHOTOS"] = "1"
         frame, chunks = incoming()
         seen, upload = [], Mock()
         for update in (dict(eventId=str(uuid4())), dict(offset=1)):
@@ -371,7 +371,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         upload.assert_not_called()
 
     async def test_caption_and_photo_are_one_event_and_cannot_change_on_retry(self):
-        os.environ["CODENAME_OWNER_PHOTOS"] = "1"
+        os.environ["PEPPER_OWNER_PHOTOS"] = "1"
         frame, chunks = incoming("a caption")
         seen, upload = [], Mock()
         conn = Connection(OWNER_PHOTOS, frame, *chunks)

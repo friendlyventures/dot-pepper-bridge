@@ -15,9 +15,9 @@ const challengeEcho = payload => Response.json({ challenge: payload.challenge })
 
 function fixture(t) {
   const env = { BRIDGE_KEY: key() };
-  const params = { name: 'codename.owner_dm', arguments: {}, delivery: { mode: 'webhook', url, secret: secret() } };
+  const params = { name: 'pepper.owner_dm', arguments: {}, delivery: { mode: 'webhook', url, secret: secret() } };
   const requests = [];
-  const dir = mkdtempSync(join(tmpdir(), 'codename-events-'));
+  const dir = mkdtempSync(join(tmpdir(), 'pepper-events-'));
   const path = join(dir, 'db.sqlite');
   let db = database(path);
   t.after(() => { db.close(); rmSync(dir, { recursive: true }); });
@@ -63,7 +63,7 @@ function verify(request, sub, ...keys) {
 
 test('verified subscription survives restart and only posts one signed opaque event under contention', async t => {
   const f = fixture(t);
-  assert.deepEqual(events.map(e => e.name), [f.params.name, 'codename.group_message']);
+  assert.deepEqual(events.map(e => e.name), [f.params.name, 'pepper.group_message']);
   const sub = await f.subscribe();
   const [challenge] = f.requests;
   assert.equal(challenge.payload.type, 'verification');
@@ -85,7 +85,7 @@ test('verified subscription survives restart and only posts one signed opaque ev
   const request = f.requests[1];
   verify(request, sub, f.params.delivery.secret);
   assert.deepEqual(request.payload, {
-    eventId: 'evt_' + m.id, name: 'codename.owner_dm', timestamp: new Date(m.created).toISOString(),
+    eventId: 'evt_' + m.id, name: 'pepper.owner_dm', timestamp: new Date(m.created).toISOString(),
     data: { messageId: m.id }, cursor: null,
   });
 });
@@ -96,7 +96,7 @@ test('group events require a separate signed grant and renew without changing DM
   const dmStatus = await subscriptionStatus(f.db, f.env);
   const prior = f.message(true);
   assert.equal(await prior.send(), false);
-  const group = { ...f.params, name: 'codename.group_message', ttlMs: 5000,
+  const group = { ...f.params, name: 'pepper.group_message', ttlMs: 5000,
     delivery: { ...f.params.delivery, secret: secret() } };
   const grant = () => subscribe(f.db, owner, group, f.env);
   f.advance(1);
@@ -188,7 +188,7 @@ test('invalid callbacks, keys, principals, IDs and filters fail closed before fe
     await assert.rejects(f.subscribe(), { code: -32602 });
   }
   f.params.delivery.secret = secret();
-  await assert.rejects(subscribe(f.db, owner, { ...f.params, name: 'codename.other' }, f.env), { code: -32602 });
+  await assert.rejects(subscribe(f.db, owner, { ...f.params, name: 'pepper.other' }, f.env), { code: -32602 });
   await assert.rejects(subscribe(f.db, '', f.params, f.env), { code: -32001 });
   await assert.rejects(deliver(f.db, randomUUID() + ' text', Date.now(), Date.now() + 5000, f.env), { code: -32602 });
   await assert.rejects(subscribe(f.db, owner, f.params, {}), { code: -32603 });
