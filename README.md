@@ -2,6 +2,8 @@
 
 Connect a Pepper bot to its hosting owner's Dot. Send a message or photo to the bot and receive a threaded reply. Dot can also send a separate alert when the owner grants permission.
 
+To receive transparent graphics from Dot, use a node advertising both `photo` and `photoPng`. The [worker](worker/README.md) sends transparent artwork as PNG and opaque photos as JPEG. Photos sent to Dot use JPEG.
+
 ```text
 Owner DM ⇄ Pepper node ⇄ Iroh worker ⇄ Private Site ⇄ Dot
              pinned ID       journal       MCP Events

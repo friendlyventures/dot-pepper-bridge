@@ -30,7 +30,7 @@ WINDOW_MS = 260_000
 HEARTBEAT = 15
 MAX_SOURCE = 8 * 1024 * 1024
 MAX_PIXELS = 16_777_216
-MAX_JPEG = 393216
+MAX_PHOTO = 393216
 CHUNK = 32768
 # Pillow raises before WebP canvas allocation at twice this threshold.
 Image.MAX_IMAGE_PIXELS = MAX_PIXELS // 2
@@ -158,7 +158,7 @@ class Gateway:
             require(set(data) in ({"command"}, {"command", "activity"}))
             return data
 
-    def photo(self, cmd):
+    def photo(self, cmd, photo_png):
         meta = cmd["photo"]
         with self.post("/bridge/photo", {"kind": cmd["kind"], "id": cmd["id"],
                                          "sha256": meta["sha256"]}) as response:
@@ -167,10 +167,26 @@ class Gateway:
             raw = response.read(meta["size"] + 1)
         if len(raw) != meta["size"] or hashlib.sha256(raw).hexdigest() != meta["sha256"]:
             raise InvalidPhoto
-        return normalize(raw)
+        return normalize(raw, photo_png=photo_png)
 
 
-def normalize(raw, *, jpeg_size=None):
+def transparent_png(rgba):
+    ImageOps.exif_transpose(rgba, in_place=True)
+    rgba.info.clear()
+    # A 300px RGBA square fits the limit even for incompressible pixels.
+    for side in (1600, 1280, 1024, 800, 640, 480, 384, 300):
+        rgba.thumbnail((side, side), Image.Resampling.LANCZOS)
+        if rgba.getchannel("A").getextrema()[0] == 255:
+            # Resizing lost all transparency. Never substitute an opaque photo.
+            raise InvalidPhoto
+        out = BytesIO()
+        rgba.save(out, "PNG")
+        if out.tell() <= MAX_PHOTO:
+            return out.getvalue()
+    raise InvalidPhoto
+
+
+def normalize(raw, *, jpeg_size=None, photo_png=False):
     # Never inherit source metadata. Restrict plugins before parsing, bound
     # dimensions before loading, and handle pathological inputs as one bad job.
     try:
@@ -182,17 +198,24 @@ def normalize(raw, *, jpeg_size=None):
                         or src.width * src.height > MAX_PIXELS or max(src.size) > 16384
                         or getattr(src, "n_frames", 1) != 1):
                     raise InvalidPhoto
+                # Expand palette and color-key transparency before resizing.
+                # An alpha channel alone does not mean any pixels use it.
+                if src.has_transparency_data:
+                    rgba = src.convert("RGBA")
+                    if rgba.getchannel("A").getextrema()[0] < 255:
+                        if not photo_png:
+                            raise InvalidPhoto
+                        return transparent_png(rgba)
                 src.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
                 ImageOps.exif_transpose(src, in_place=True)
-                rgba = src.convert("RGBA")
-                rgb = Image.new("RGB", rgba.size, "white")
-                rgb.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = src.convert("RGB")
+                rgb.info.clear()
         for side in (1600, 1280, 1024, 800, 640):
             rgb.thumbnail((side, side), Image.Resampling.LANCZOS)
             for quality in (88, 78, 68):
                 out = BytesIO()
                 rgb.save(out, "JPEG", quality=quality, subsampling=2)
-                if out.tell() <= MAX_JPEG:
+                if out.tell() <= MAX_PHOTO:
                     return out.getvalue()
     except Exception:
         # Decoder exceptions and warnings can contain untrusted metadata.
@@ -326,7 +349,7 @@ class Journal:
             return bool(committed)
 
     def stage(self, kind, key, sha):
-        # Also bind the normalized bytes across restarts and codec upgrades.
+        # The existing jpeg_sha column binds either encoded format across restarts.
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO photos(kind,id,jpeg_sha) VALUES(?,?,?)", (kind, key, sha))
             if self.db.execute("SELECT jpeg_sha,failed FROM photos WHERE kind=? AND id=?",
@@ -448,11 +471,11 @@ class Stream:
                 job.cancel()
             await asyncio.gather(job, return_exceptions=True)
 
-    async def upload(self, request_id, jpeg, deadline):
-        for offset in range(0, len(jpeg), CHUNK):
+    async def upload(self, request_id, photo, deadline):
+        for offset in range(0, len(photo), CHUNK):
             if now() >= deadline:
                 raise InvalidPhoto
-            chunk = jpeg[offset:offset + CHUNK]
+            chunk = photo[offset:offset + CHUNK]
             receipt = await self.call({"type": "photo", "offset": offset,
                                        "data": base64.b64encode(chunk).decode("ascii")},
                                       "photo", requestId=request_id)
@@ -510,7 +533,7 @@ def is_owner(frame, owner_photos=False):
     meta = frame["photo"]
     return (owner_photos and isinstance(meta, dict) and set(meta) == {"sha256", "size", "width", "height"}
             and isinstance(meta["sha256"], str) and re.fullmatch("[0-9a-f]{64}", meta["sha256"])
-            and type(meta["size"]) is int and 0 < meta["size"] <= MAX_JPEG
+            and type(meta["size"]) is int and 0 < meta["size"] <= MAX_PHOTO
             and all(type(meta[side]) is int and 0 < meta[side] <= 1600 for side in ("width", "height")))
 
 
@@ -528,7 +551,7 @@ def is_group(frame):
             and len(frame["text"].encode()) <= 4000)
 
 
-async def execute(wire, gateway, journal, command, event, photos):
+async def execute(wire, gateway, journal, command, event, caps):
     kind, key = command["kind"], command["id"]
     # Never let a previously failed photo become a caption-only retry.
     if journal.failed(kind, key):
@@ -542,18 +565,18 @@ async def execute(wire, gateway, journal, command, event, photos):
     deadline = None
     try:
         if "photo" in command:
-            deadline = photo_deadline(command, event, photos)
+            deadline = photo_deadline(command, event, "photo" in caps)
         if not journal.bind(command):
             if deadline is not None:
                 if now() >= deadline:
                     raise InvalidPhoto
-                jpeg = await wire.gateway_call(gateway.photo, command)
+                photo = await wire.gateway_call(gateway.photo, command, "photoPng" in caps)
                 if now() >= deadline:
                     raise InvalidPhoto
-                sha = hashlib.sha256(jpeg).hexdigest()
+                sha = hashlib.sha256(photo).hexdigest()
                 journal.stage(kind, key, sha)
                 staged = True
-                await wire.upload(ids["requestId"], jpeg, deadline)
+                await wire.upload(ids["requestId"], photo, deadline)
                 data["photoSha256"] = sha
                 if now() >= deadline:
                     raise InvalidPhoto
@@ -574,7 +597,7 @@ async def execute(wire, gateway, journal, command, event, photos):
     journal.commit(kind, key)
 
 
-async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
+async def pump(wire, gateway, journal, owner_photos, caps, readiness):
     loop = asyncio.get_running_loop()
     groups = os.getenv("PEPPER_GROUP_REPLIES") == "1"
     poll = 0
@@ -614,7 +637,7 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
             if event is None:
                 journal.expire()
             receipt = journal.receipt()
-            body = {"photo": True} if photos else {}
+            body = {"photo": True} if "photo" in caps else {}
             if owner_photos:
                 body["ownerPhotos"] = True
             if groups:
@@ -676,7 +699,7 @@ async def pump(wire, gateway, journal, photos, owner_photos, caps, readiness):
             if kind == "reply" and "photo" not in command and now() >= event["expiresAt"]:
                 continue
             try:
-                await execute(wire, gateway, journal, command, event, photos)
+                await execute(wire, gateway, journal, command, event, caps)
             except RetryGateway:
                 poll = loop.time() + 2
                 continue
@@ -708,7 +731,7 @@ async def session(conn, peer, bot, token, gateway, journal, readiness=None):
                 "Required bot capabilities unavailable")
         require(not owner_photos or "ownerPhotos" in caps, "Incoming photos unavailable")
         try:
-            await pump(wire, gateway, journal, "photo" in caps, owner_photos, caps, readiness)
+            await pump(wire, gateway, journal, owner_photos, caps, readiness)
         except Unauthorized:
             # Editing access invalidates the session and old events without
             # rotating the token. Reconnect. A fresh auth rejection still stops.

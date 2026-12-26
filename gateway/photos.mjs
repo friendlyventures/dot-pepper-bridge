@@ -5,6 +5,7 @@ const maxSize = 8 * 1024 * 1024;
 const chunkSize = 256 * 1024;
 const fields = ['download_url','file_id','mime_type','file_name'];
 export const photo = {
+  description:'Still PNG, JPEG or WebP up to 8 MiB. Opaque photos arrive as JPEG. Transparency requires a PNG-capable worker and node. A queued result does not confirm delivery.',
   type:'object', properties:Object.fromEntries(fields.map(k => [k,{type:'string'}])),
   required:['download_url','file_id'], additionalProperties:false,
 };

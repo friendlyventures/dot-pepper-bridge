@@ -8,7 +8,7 @@ import random
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from uuid import uuid4
 
 import worker
@@ -21,12 +21,13 @@ GROUP = dict(type="event", kind="mention", eventId=str(uuid4()), destinationId="
              chatId="group", senderId="member", messageId="question", text="Hello")
 READY = dict(type="ready", botId="bot", capabilities=["reply", "ack", "notify"])
 PHOTOS = dict(READY, capabilities=READY["capabilities"] + ["photo"])
+PNG_PHOTOS = dict(READY, capabilities=PHOTOS["capabilities"] + ["photoPng"])
 OWNER_PHOTOS = dict(READY, capabilities=PHOTOS["capabilities"] + ["ownerPhotos"])
 
 
-def picture(fmt="PNG", size=(20, 10), **params):
+def picture(fmt="PNG", size=(20, 10), color="white", **params):
     out = BytesIO()
-    Image.new("RGBA", size, (0, 0, 0, 0)).save(out, fmt, **params)
+    Image.new("RGBA", size, color).save(out, fmt, **params)
     return out.getvalue()
 
 
@@ -34,6 +35,15 @@ def with_photo(raw, **fields):
     return {**REPLY, "text": "", **fields, "photo": {
         "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "expiresAt": 5000,
     }}
+
+
+def photo_download(raw):
+    gateway = MagicMock()
+    response = gateway.post.return_value.__enter__.return_value
+    response.status = 200
+    response.headers.get_content_type.return_value = "application/octet-stream"
+    response.read.return_value = raw
+    return lambda cmd, enabled: worker.Gateway.photo(gateway, cmd, enabled)
 
 
 def incoming(caption=""):
@@ -459,6 +469,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(im.getexif())
             self.assertEqual(im.getpixel((0, 0)), (255, 255, 255))
         self.assertEqual(worker.normalize(picture(exif=exif)), jpeg)
+        self.assertEqual(worker.normalize(picture(exif=exif), photo_png=True), jpeg)
         self.assertTrue(worker.normalize(picture("WEBP")))
         self.assertTrue(worker.normalize(jpeg))
         animated = picture(save_all=True, append_images=[Image.new("RGBA", (20, 10), "red")])
@@ -477,6 +488,39 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         with Image.open(BytesIO(jpeg)) as im:
             self.assertLessEqual(max(im.size), 1600)
 
+    def test_transparent_pixels_rotate_and_metadata_is_stripped(self):
+        pixels = [(0, 0, 0, 0), (0, 0, 0, 128), (255, 255, 255, 255)]
+        src = Image.new("RGBA", (3, 1))
+        src.putdata(pixels)
+        exif = Image.Exif()
+        exif[274] = 6
+        exif[270] = "private metadata"
+        raw = BytesIO()
+        src.save(raw, "PNG", exif=exif, icc_profile=b"private profile")
+        encoded = worker.normalize(raw.getvalue(), photo_png=True)
+        with Image.open(BytesIO(encoded)) as im:
+            self.assertEqual((im.format, im.mode, im.size), ("PNG", "RGBA", (1, 3)))
+            self.assertEqual(list(im.get_flattened_data()), pixels)
+            self.assertFalse(im.info)
+        with self.assertRaises(worker.InvalidPhoto):
+            worker.normalize(encoded, jpeg_size=(1, 3))
+
+        palette = BytesIO()
+        Image.new("P", (4, 4)).save(palette, "PNG", transparency=0)
+        with Image.open(BytesIO(worker.normalize(palette.getvalue(), photo_png=True))) as im:
+            self.assertEqual(im.getpixel((0, 0))[3], 0)
+
+    def test_noisy_rgba_is_resized_without_losing_alpha(self):
+        size = (1700, 350)
+        raw = BytesIO()
+        noise = random.Random(2).randbytes(size[0] * size[1] * 4)
+        Image.frombytes("RGBA", size, noise).save(raw, "PNG")
+        encoded = worker.normalize(raw.getvalue(), photo_png=True)
+        self.assertLessEqual(len(encoded), 393216)
+        with Image.open(BytesIO(encoded)) as im:
+            self.assertLess(max(im.size), 1600)
+            self.assertLess(im.getchannel("A").getextrema()[0], 255)
+
     def test_exact_authenticated_download(self):
         raw = picture()
         cmd = with_photo(raw)
@@ -487,13 +531,13 @@ class Worker(unittest.IsolatedAsyncioTestCase):
             res.status = 200
             res.headers.get_content_type.return_value = "application/octet-stream"
             res.read.return_value = raw
-            self.assertEqual(gateway.photo(cmd), worker.normalize(raw))
+            self.assertEqual(gateway.photo(cmd, False), worker.normalize(raw))
             body = dict(kind="reply", id=cmd["id"], sha256=cmd["photo"]["sha256"])
             conn.request.assert_called_once_with("POST", "/bridge/photo", worker.encode(body), gateway.headers)
             for bad in (raw + b"x", raw[:-1] + b"x"):
                 res.read.return_value = bad
                 with self.assertRaises(worker.InvalidPhoto):
-                    gateway.photo(cmd)
+                    gateway.photo(cmd, False)
 
     async def test_photo_notify_chunk_race(self):
         cmd = with_photo(picture(), kind="notify", id="alert")
@@ -507,7 +551,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         conn = Connection(PHOTOS, EVENT, dict(type="photo", requestId="notify.alert", offset=32768),
                           dict(type="photo", requestId="notify.alert", offset=len(jpeg)),
                           dict(type="notified", requestId="notify.alert"))
-        await self.run_session(conn, sync, photo=lambda _: jpeg)
+        await self.run_session(conn, sync, photo=lambda *_: jpeg)
         self.assertEqual(seen[0], {"photo": True})
         self.assertEqual(seen[1]["event"]["id"], EVENT["eventId"])
         self.assertEqual(seen[1]["done"], dict(kind="notify", id="alert"))
@@ -526,11 +570,47 @@ class Worker(unittest.IsolatedAsyncioTestCase):
         second = Connection(*frames, dict(type="replied", requestId=request, eventId=cmd["id"]),
                             dict(type="acked", eventId=cmd["id"]))
         for conn in (first, second):
-            await self.run_session(conn, lambda b: cmd if "event" in b else None, photo=lambda _: jpeg)
+            await self.run_session(conn, lambda b: cmd if "event" in b else None, photo=lambda *_: jpeg)
         self.assertEqual(first.sent, second.sent[:-1])
         self.assertEqual(second.sent[1]["offset"], 0)
         self.assertEqual(second.sent[2], dict(type="reply", text="caption", eventId=cmd["id"],
                                               requestId=request, photoSha256=hashlib.sha256(jpeg).hexdigest()))
+
+    async def test_transparent_reply_and_notify_bind_exact_png_across_reconnects(self):
+        raw = picture(color=(0, 0, 0, 128))
+        png = worker.normalize(raw, photo_png=True)
+        for cmd in (with_photo(raw), with_photo(raw, kind="notify", id="alert")):
+            request = cmd["kind"] + "." + cmd["id"]
+            reply = cmd["kind"] == "reply"
+            frames = [PNG_PHOTOS] + ([EVENT] if reply else [])
+            frames.append(dict(type="photo", requestId=request, offset=len(png)))
+            receipts = ([dict(type="replied", requestId=request, eventId=cmd["id"]),
+                         dict(type="acked", eventId=cmd["id"])] if reply
+                        else [dict(type="notified", requestId=request)])
+
+            def sync(body):
+                if "done" not in body and ("event" in body or not reply):
+                    return cmd
+
+            for conn in (Connection(*frames), Connection(*frames, *receipts)):
+                await self.run_session(conn, sync, photo=photo_download(raw))
+                self.assertEqual(conn.sent[1]["offset"], 0)
+                self.assertEqual(base64.b64decode(conn.sent[1]["data"]), png)
+                self.assertEqual(conn.sent[2]["photoSha256"], hashlib.sha256(png).hexdigest())
+
+    async def test_no_png_capability_fails_whole_command_without_sending(self):
+        raw = picture(color=(0, 0, 0, 0))
+        cmd = with_photo(raw, text="caption", kind="notify", id="transparent")
+        seen = []
+
+        def sync(body):
+            seen.append(body)
+            return cmd if len(seen) == 1 else None
+
+        conn = Connection(PHOTOS)
+        await self.run_session(conn, sync, photo=photo_download(raw))
+        self.assertEqual(seen[1]["done"], dict(kind="notify", id="transparent", failed=True))
+        self.assertEqual([f["type"] for f in conn.sent], ["auth"])
 
     async def test_invalid_photo_does_not_send_caption_or_block_next_command(self):
         cmd = with_photo(picture(), kind="notify", id="bad", text="do not send")
@@ -584,7 +664,7 @@ class Worker(unittest.IsolatedAsyncioTestCase):
                     return await super().read(n)
 
             conn = ConnectionWithDelay(PHOTOS, receipt)
-            await self.run_session(conn, lambda b: cmd, photo=lambda _: b"x")
+            await self.run_session(conn, lambda b: cmd, photo=lambda *_: b"x")
             self.assertEqual([f["type"] for f in conn.sent], ["auth", "photo"])
             seen = []
             await self.run_session(Connection(PHOTOS), seen.append)
