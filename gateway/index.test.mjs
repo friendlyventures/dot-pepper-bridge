@@ -27,6 +27,19 @@ function setup(t) {
   return {env,worker,owner,post,sync,rpc,call};
 }
 
+test('JSON endpoints cap actual bytes even without an honest Content-Length', async t=>{
+  const {env,worker} = setup(t);
+  for (const path of ['/mcp','/bridge/sync']) {
+    for (const headers of [{}, {'content-length':'2'}]) {
+      const response = await gateway.fetch(new Request('https://test.invalid'+path,{
+        method:'POST',headers:{'content-type':'application/json',...worker,...headers},
+        body:JSON.stringify({padding:'x'.repeat(100001)})
+      }),env,{});
+      assert.equal(response.status,413);
+    }
+  }
+});
+
 test('an addressed group message requires a live group grant and cannot enter the owner flow', async t=>{
   const {rpc,worker,post,sync,call,env} = setup(t);
   const deliveries = [];
