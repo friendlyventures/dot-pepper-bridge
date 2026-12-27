@@ -1,6 +1,8 @@
 # Dot ↔ Pepper
 
-Connect a Pepper bot to its hosting owner's Dot. Send a message or photo to the bot and receive a threaded reply. Dot can also send a separate alert when the owner grants permission.
+Pepper is a self-hosted messenger. This repository connects a Pepper bot to its owner's Dot. By default, a worker receives the owner's direct message from a Pepper node, hands it to a private Dot gateway and returns Dot's reply to the same chat. The gateway and worker are both here; the [Pepper node and clients](https://github.com/friendlyventures/pepper-source) are separate. Dot can also send a separate alert when the owner grants permission.
+
+You need a Pepper node with the [bot protocol](https://docs.peppermessenger.com/bots/v1/), a dedicated bot, a private ChatGPT Site for the gateway and Docker Compose for the worker. The worker image supports Linux AMD64 and ARM64. You can [build and test](#build-and-test) this checkout without connecting either service.
 
 To receive transparent graphics from Dot, use a node advertising both `photo` and `photoPng`. The [worker](worker/README.md) sends transparent artwork as PNG and opaque photos as JPEG. Photos sent to Dot use JPEG.
 
@@ -75,7 +77,7 @@ Use `yeet docker update pepper-inbox` with the supplied Compose file for manual 
 
 The [Yeet timer](deploy/yeet-update) runs locally every five minutes. Its host user has Docker and Yeet administrator access. Install only reviewed code. The timer uses an isolated network namespace and local sockets. The worker has access to neither socket. Worker releases cannot replace the host script.
 
-Use the single-worker Compose file on the default MiniLab service root. Bootstrap with a verified release digest from the publishing workflow, then install the timer. Replace `DIGEST` with the complete `sha256:…` manifest digest.
+Use the single-worker Compose file in a service directory with persistent `private/` and `state/` mounts. Bootstrap with a verified release digest from the publishing workflow, then install the timer. Replace `DIGEST` with the complete `sha256:…` manifest digest.
 
 ```sh
 sed 's/bridge:latest$/bridge:latest@DIGEST/' compose.yaml > bootstrap.yaml
@@ -87,16 +89,22 @@ Each run pulls the configured tag and compares immutable image IDs. Only a newer
 
 The worker gets up to 165 seconds to reconnect and stay healthy for 15 seconds. Failure restores the previous image and records the failed digest in the timer's `rollout.json`. An interrupted rollout is rolled back on the next run. Recovery never rewinds the message journal or clears an authorization halt. If recovery itself fails, inspect the service and its credentials before clearing any halt. Use `yeet logs pepper-inbox-update` for the rollout history and `yeet disable pepper-inbox-update` before manual maintenance. Resume with `yeet enable pepper-inbox-update`.
 
-## Development and releases
+## Build and test
 
 Use Node.js 24+ with SQLite and Docker BuildKit.
 
 ```sh
 node --test gateway/*.test.mjs
+python3 deploy/test_rollout.py
+docker compose config --quiet
 docker build -t bridge:check .
 docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777,noexec,nosuid,nodev,size=16m --entrypoint python bridge:check -B - < deploy/test_entrypoint.py
 ```
 
-The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Pepper acceptance test](https://github.com/friendlyventures/pepper/tree/main/examples/dot-bridge) against this checkout.
+The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Pepper acceptance test](https://github.com/friendlyventures/pepper-source/tree/main/examples/dot-bridge) against this checkout.
+
+## Contribute and release
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the relevant checks and review guidance. For protocol or privacy changes, describe what the Pepper node, worker, private Site and Dot can each see. Report vulnerabilities privately through [SECURITY.md](SECURITY.md). This repository is licensed under [Apache 2.0](LICENSE); third-party attribution is in [NOTICE](NOTICE).
 
 Tag a release as `vX.Y.Z`. GitHub Actions tests the gateway and image, then publishes `X.Y.Z` and `latest` to GHCR for the newest stable tag. A worker release leaves the private Site unchanged.
