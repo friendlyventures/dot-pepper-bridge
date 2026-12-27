@@ -317,6 +317,34 @@ async function rpc(request,body,env) {
   }
 }
 
+async function boundedJson(request) {
+  const reader = request.body?.getReader();
+  if (!reader) return {status:400};
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const {value,done} = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > 100000) {
+        await reader.cancel();
+        return {status:413};
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk,offset);
+      offset += chunk.byteLength;
+    }
+    return {body:JSON.parse(new TextDecoder().decode(bytes))};
+  } catch {
+    return {status:400};
+  }
+}
+
 export default {
   async fetch(request,env,ctx) {
     const {protocol,pathname} = new URL(request.url);
@@ -343,7 +371,9 @@ export default {
     }
     if (!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||'')) return fail(415);
     if (Number(request.headers.get('content-length'))>100000) return fail(413);
-    const body = await request.json().catch(()=>null);
+    const parsed = await boundedJson(request);
+    if (parsed.status) return fail(parsed.status);
+    const body = parsed.body;
     if (!object(body)) return fail(400);
     try {
       if (pathname === '/bridge/photo') {
