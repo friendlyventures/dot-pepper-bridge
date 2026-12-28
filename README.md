@@ -2,7 +2,7 @@
 
 Pepper is a self-hosted messenger. This repository connects a Pepper bot to its owner's Dot. By default, a worker receives the owner's direct message from a Pepper node, hands it to a private Dot gateway and returns Dot's reply to the same chat. The gateway and worker are both here; the [Pepper node and clients](https://github.com/friendlyventures/pepper) are separate. Dot can also send a separate alert when the owner grants permission.
 
-You need a Pepper node with the [bot protocol](https://docs.peppermessenger.com/bots/v1/), a dedicated bot, a private ChatGPT Site for the gateway and Docker Compose for the worker. The worker image supports Linux AMD64 and ARM64. You can [build and test](#build-and-test) this checkout without connecting either service.
+You need a Pepper node with the [bot protocol](https://docs.peppermessenger.com/bots/v1/protocol.md), a dedicated bot, a private ChatGPT Site for the gateway and Docker Compose for the worker. The worker image supports Linux AMD64 and ARM64. You can [build and test](#build-and-test) this checkout without connecting either service.
 
 To receive transparent graphics from Dot, use a node advertising both `photo` and `photoPng`. The [worker](worker/README.md) sends transparent artwork as PNG and opaque photos as JPEG. Photos sent to Dot use JPEG.
 
@@ -30,10 +30,15 @@ For [optional group conversations](gateway/README.md#group-conversations), set u
 | `private/worker` | Independent credential matching the Site's `BRIDGE_WORKER_TOKEN` |
 | `state/` | Writable journal directory, empty on first install |
 
-4. Start the service. With Docker Compose, validate the mounts and configuration first.
+4. Pull the worker image. If you cannot pull from GHCR, [build it locally](#build-the-worker-locally) and skip the pull.
 
 ```sh
 docker compose pull
+```
+
+5. Check the mounts and configuration, then start the worker.
+
+```sh
 docker compose run --rm --no-deps worker check
 docker compose up -d
 docker compose ps
@@ -46,9 +51,29 @@ yeet run pepper-inbox compose.yaml --net=svc --snapshots=off
 yeet status pepper-inbox
 ```
 
+### Build the worker locally
+
+Review the [v1.1.0 source](https://github.com/friendlyventures/dot-pepper-bridge/tree/fbc4e3ca73faf9bb96b821520b3887bff8a8c93e), then build that commit on the Docker host. This uses the repository’s Dockerfile and keeps your service directory out of the build context.
+
+```sh
+docker build -t localhost/dot-pepper-bridge:1.1.0 \
+  https://github.com/friendlyventures/dot-pepper-bridge.git#fbc4e3ca73faf9bb96b821520b3887bff8a8c93e
+```
+
+Save this as `compose.override.yaml` beside `compose.yaml`. Docker Compose loads it automatically and keeps the existing mounts and permissions.
+
+```yaml
+services:
+  worker:
+    image: localhost/dot-pepper-bridge:1.1.0
+    pull_policy: never
+```
+
+Continue with step 5 using Docker Compose. Local builds need manual updates. Build the next reviewed commit with a new tag, update the override and repeat step 5. The Yeet update timer is for registry images only.
+
 ## Operations
 
-- Compose follows `ghcr.io/friendlyventures/dot-pepper-bridge:latest`. Keep `private/` and the entire `state/` directory on upgrades and rollbacks. Stop an old instance before moving hosts. A filesystem lock only protects one journal.
+- By default, Compose follows `ghcr.io/friendlyventures/dot-pepper-bridge:latest`. Keep `private/` and the entire `state/` directory on upgrades and rollbacks. Stop an old instance before moving hosts. A filesystem lock only protects one journal.
 - Docker health requires a fresh authenticated gateway sync in the current node session. Verify the subscription and photo capabilities separately using `pepper_status`. Confirm delivery with one private owner DM. Subscription renewal runs through the subscriber and Site independently of the worker.
 - A connection outage triggers backoff. A fatal protocol, identity or access error leaves `state/halted` to prevent endless retries. Stop the service, correct the cause, then remove only that marker and restart. Preserve the journal. For a different identity use a fresh installation.
 - For rollback, restore the previous compatible image reference and redeploy the same Compose service. Never run two consumers against a bot. See [worker behavior](worker/README.md) for retry, privacy and media limits.
