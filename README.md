@@ -1,6 +1,6 @@
 # Dot ↔ Pepper
 
-Pepper is a self-hosted messenger. This repository connects a Pepper bot to its owner's Dot. By default, a worker receives the owner's direct message from a Pepper node, hands it to a private Dot gateway and returns Dot's reply to the same chat. The gateway and worker are both here; the [Pepper node and clients](https://github.com/friendlyventures/pepper-source) are separate. Dot can also send a separate alert when the owner grants permission.
+Pepper is a self-hosted messenger. This repository connects a Pepper bot to its owner's Dot. By default, a worker receives the owner's direct message from a Pepper node, hands it to a private Dot gateway and returns Dot's reply to the same chat. The gateway and worker are both here; the [Pepper node and clients](https://github.com/friendlyventures/pepper) are separate. Dot can also send a separate alert when the owner grants permission.
 
 You need a Pepper node with the [bot protocol](https://docs.peppermessenger.com/bots/v1/), a dedicated bot, a private ChatGPT Site for the gateway and Docker Compose for the worker. The worker image supports Linux AMD64 and ARM64. You can [build and test](#build-and-test) this checkout without connecting either service.
 
@@ -101,7 +101,7 @@ docker build -t bridge:check .
 docker run --rm -i --network none --read-only --tmpfs /tmp:mode=1777,noexec,nosuid,nodev,size=16m --entrypoint python bridge:check -B - < deploy/test_entrypoint.py
 ```
 
-The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Pepper acceptance test](https://github.com/friendlyventures/pepper-source/tree/main/examples/dot-bridge) against this checkout.
+The image build verifies wheel hashes and runs the worker tests offline. For a disposable Iroh session, run the [Pepper acceptance test](https://github.com/friendlyventures/pepper/tree/main/examples/dot-bridge) against this checkout.
 
 ## Contribute and release
 
